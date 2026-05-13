@@ -129,6 +129,12 @@ print(response.json())
 
 ```json
 {
+  "count": 22,
+  "per_page": 50,
+  "current_page": 1,
+  "total_pages": 1,
+  "next": null,
+  "previous": null,
   "listings": [
     {
       "listing_id": "264440432981",
@@ -140,7 +146,7 @@ print(response.json())
         "amount": 8.99,
         "display": "$8.99"
       },
-      "delivery_info": "Free delivery in 2-4 days",
+      "delivery_info": "Free delivery",
       "seller": {
         "handle": "gliter783",
         "feedback_count": 10200,
@@ -169,6 +175,7 @@ print(response.json())
       "is_promoted": false
     }
   ],
+  "query_used": "developer stickers",
   "category_filters": [
     { "label": "All" },
     { "label": "Sporting Goods", "category_id": 888 }
@@ -176,12 +183,7 @@ print(response.json())
   "suggested_searches": [
     { "term": "supreme sticker", "url": "https://www.ebay.com/sch/i.html?_nkw=supreme+sticker&_sop=12" },
     { "term": "stickers", "url": "https://www.ebay.com/sch/i.html?_nkw=+stickers&_sop=12" }
-  ],
-  "pagination": {
-    "total_results": 22,
-    "per_page": 50,
-    "total_pages": 1
-  }
+  ]
 }
 ```
 
@@ -352,7 +354,8 @@ elif response.status_code == 429:
 - Delivery info, return policy
 - Units sold, watcher count, promo text
 - Sponsored/promoted flag, top-rated flag
-- Category filters, suggested searches, pagination
+
+Plus top-level: `count`, `per_page`, `current_page`, `total_pages`, `next`, `previous`, `query_used` (the keyword eBay actually searched after spelling correction), `category_filters`, and `suggested_searches`.
 
 **Get Item** returns 40+ fields including:
 - Full title, summary, description URL
