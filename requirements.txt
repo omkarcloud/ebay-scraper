@@ -1,0 +1,11 @@
+bottle
+cheroot
+pillow
+beautifulsoup4
+# eBay lets in the Safari fingerprint of curl_cffi 0.17.0 and refuses the one of 0.16.x
+# (2026-12-02): keep 0.17.0, the version the hosted API runs.
+curl_cffi==0.17.0
+lxml
+marshmallow
+pytest
+requests

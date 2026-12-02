@@ -1,410 +1,153 @@
-# eBay Scraper API
+# 🚀 eBay Scraper
 
-Scrape eBay listings, prices, seller profiles, shipping details, and item specs from any eBay marketplace via a simple REST API. 25 free requests/month.
+eBay Scraper is a **free and open-source** scraper that gets you **unlimited** detailed eBay data for free.
 
-## Key Features
+## ✨ What Can I Get?
 
-- Search eBay listings and get full item details — pricing, seller profiles, shipping, specs, and more — all via 1 API.
-- 25 free queries per month. No credit card required.
+- 🛒 **Full details of 2B+ live listings** — price, condition, stock, sold count, watchers, variations, item specifics, shipping, returns & seller
+- 🔍 **Search with 10 filters and 6 sort orders** — category, brand and other item specifics, condition, price, auctions or Buy It Now, free shipping, any US ZIP
+- 🏪 **All of a seller's feedback, even 86K+ of it** — rating, comment, item, buyer & reply, plus the seller's profile, listings, items sold and followers
+- ⭐ **Catalog products across 1,406 categories** — specs, ratings, review highlights, the cheapest listings & every review with helpful votes
 
-Here's a sample response for a **listing search**:
-```json
-{
-    "listing_id": "264440432981",
-    "name": "100 pcs Sticker Developer Programmer Hacker Programming Languages JAVA",
-    "url": "https://www.ebay.com/itm/264440432981",
-    "image": "https://i.ebayimg.com/images/g/5I0AAOSwu1NgAhpa/s-l500.webp",
-    "item_condition": "Brand New",
-    "price": {
-        "amount": 8.99,
-        "display": "$8.99"
-    },
-    "delivery_info": "Free delivery in 2-4 days",
-    "seller": {
-        "handle": "gliter783",
-        "feedback_count": 10200,
-        "approval_rate": 99.7
-    },
-    "units_sold": 129,
-    "is_promoted": false
-}
-```
-
-## Get API Key
-
-Create an account at [omkar.cloud](https://www.omkar.cloud/auth/sign-up?redirect=/api-key) to get your API key.
-
-It takes just 2 minutes to sign up. You get 25 free requests every month for detailed eBay data.
-
-This is a well built product, and your search for the best eBay Scraper API ends right here.
-
-
-## Quick Start
-
-```bash
-curl -X GET "https://ebay-scraper.omkar.cloud/ebay/items/search?keyword=developer%20stickers" \
-  -H "API-Key: YOUR_API_KEY"
-```
+## 🛒 Example: A Full eBay Listing
 
 ```json
 {
-  "listings": [
-    {
-      "listing_id": "264440432981",
-      "name": "100 pcs Sticker Developer Programmer Hacker Programming Languages JAVA",
-      "url": "https://www.ebay.com/itm/264440432981",
-      "image": "https://i.ebayimg.com/images/g/5I0AAOSwu1NgAhpa/s-l500.webp",
-      "item_condition": "Brand New",
-      "price": {
-        "amount": 8.99,
-        "display": "$8.99"
-      },
-      "delivery_info": "Free delivery in 2-4 days",
-      "seller": {
-        "handle": "gliter783",
-        "feedback_count": 10200,
-        "approval_rate": 99.7
-      },
-      "units_sold": 129,
-      "is_promoted": false
-    }
-  ]
-}
-```
-
-## Quick Start (Python)
-
-```bash
-pip install requests
-```
-
-```python
-import requests
-
-# Search for listings
-response = requests.get(
-    "https://ebay-scraper.omkar.cloud/ebay/items/search",
-    params={"keyword": "developer stickers"},
-    headers={"API-Key": "YOUR_API_KEY"}
-)
-
-print(response.json())
-```
-
-
-## API Reference
-
-### Search Items
-
-```
-GET https://ebay-scraper.omkar.cloud/ebay/items/search
-```
-
-#### Parameters
-
-| Parameter | Required | Default | Description |
-|-----------|----------|---------|-------------|
-| `keyword` | Yes | — | Search query. Any keyword you'd type into the eBay search bar. |
-| `page` | No | `1` | Page number for paginated results. |
-| `marketplace` | No | `ebay.com` | eBay regional storefront (e.g., `ebay.co.uk`, `ebay.de`). |
-
-#### Example
-
-```python
-import requests
-
-response = requests.get(
-    "https://ebay-scraper.omkar.cloud/ebay/items/search",
-    params={"keyword": "developer stickers"},
-    headers={"API-Key": "YOUR_API_KEY"}
-)
-
-print(response.json())
-```
-
-#### Response
-
-<details>
-<summary>Sample Response (click to expand)</summary>
-
-```json
-{
-  "count": 22,
-  "per_page": 50,
-  "current_page": 1,
-  "total_pages": 1,
-  "next": null,
-  "previous": null,
-  "listings": [
-    {
-      "listing_id": "264440432981",
-      "name": "100 pcs Sticker Developer Programmer Hacker Programming Languages JAVA",
-      "url": "https://www.ebay.com/itm/264440432981",
-      "image": "https://i.ebayimg.com/images/g/5I0AAOSwu1NgAhpa/s-l500.webp",
-      "item_condition": "Brand New",
-      "price": {
-        "amount": 8.99,
-        "display": "$8.99"
-      },
-      "delivery_info": "Free delivery",
-      "seller": {
-        "handle": "gliter783",
-        "feedback_count": 10200,
-        "approval_rate": 99.7
-      },
-      "units_sold": 129,
-      "is_promoted": false
-    },
-    {
-      "listing_id": "254339307600",
-      "name": "50 Programming Internet Coding Software Stickers - Fast US Shipping",
-      "url": "https://www.ebay.com/itm/254339307600",
-      "image": "https://i.ebayimg.com/images/g/jF0AAOSw5OxdYK7X/s-l140.webp",
-      "item_condition": "Brand New",
-      "price": {
-        "amount": 5.69,
-        "display": "$5.69"
-      },
-      "delivery_info": "Free delivery in 2-4 days",
-      "seller": {
-        "handle": "leftoverbagels",
-        "feedback_count": 29800,
-        "approval_rate": 99.4
-      },
-      "units_sold": 446,
-      "is_promoted": false
-    }
+  "item_id": "144299527116",
+  "title": "Real 925 Sterling Silver Diamond Cut Popcorn Chain Necklace Made in Italy",
+  "link": "https://www.ebay.com/itm/144299527116",
+  "status": "active",
+  "price": { "amount": 11.89, "max_amount": 59.49, "currency": "USD" },
+  "condition": "New with packaging",
+  "availability": "More than 10 available",
+  "sold_count": 11098,
+  "watchers": 4408,
+  "brand": "Rishi Alexander",
+  "item_specifics": [
+    { "name": "Base Metal", "value": "Sterling Silver" },
+    { "name": "Chain Type", "value": "Popcorn" }
   ],
-  "query_used": "developer stickers",
-  "category_filters": [
-    { "label": "All" },
-    { "label": "Sporting Goods", "category_id": 888 }
-  ],
-  "suggested_searches": [
-    { "term": "supreme sticker", "url": "https://www.ebay.com/sch/i.html?_nkw=supreme+sticker&_sop=12" },
-    { "term": "stickers", "url": "https://www.ebay.com/sch/i.html?_nkw=+stickers&_sop=12" }
-  ]
-}
-```
-
-</details>
-
----
-
-### Get Item
-
-```
-GET https://ebay-scraper.omkar.cloud/ebay/items/details
-```
-
-#### Parameters
-
-| Parameter | Required | Default | Description |
-|-----------|----------|---------|-------------|
-| `item_id` | Yes | — | eBay listing ID. Found in the item URL: `ebay.com/itm/{item_id}`. |
-| `marketplace` | No | `ebay.com` | eBay regional storefront. |
-| `ship_to_country` | No | — | ISO alpha-2 country code (e.g., `DE`, `CA`) to compute shipping costs for that destination. |
-
-#### Example
-
-```python
-import requests
-
-response = requests.get(
-    "https://ebay-scraper.omkar.cloud/ebay/items/details",
-    params={"item_id": "264440432981"},
-    headers={"API-Key": "YOUR_API_KEY"}
-)
-
-print(response.json())
-```
-
-#### Response Fields
-
-Returns 40+ fields including price, purchase options (Buy It Now + Auction), seller profile, shipping details, return policies, item specifications, stock availability, image gallery, trust signals, and related items.
-
-<details>
-<summary>Sample Response (click to expand)</summary>
-
-```json
-{
-  "listing_id": "264440432981",
-  "name": "100 pcs Sticker Developer Programmer Hacker Programming Languages JAVA",
-  "url": "http://www.ebay.com/itm/264440432981",
-  "item_condition": "New",
-  "summary": "Find many great new & used options and get the best deals for 100 pcs Sticker Developer Programmer Hacker...",
-  "watcher_count": 59,
-  "status_banner": "In 2 carts",
-  "purchase_options": {
-    "available_methods": ["buy_it_now", "best_offer"],
-    "instant_purchase": {
-      "price": { "amount": 8.99, "currency": "USD" }
-    }
-  },
-  "gallery": [
-    {
-      "type": "image",
-      "images": [
-        { "url": "https://i.ebayimg.com/images/g/5I0AAOSwu1NgAhpa/s-l500.jpg", "width": 500, "height": 500 },
-        { "url": "https://i.ebayimg.com/images/g/5I0AAOSwu1NgAhpa/s-l1600.jpg", "width": 1600, "height": 1600 }
-      ]
-    }
-  ],
-  "specs": {
-    "groups": [
-      {
-        "group_name": "Item specifics",
-        "sections": [
-          {
-            "heading": null,
-            "attributes": [
-              { "attribute": "Condition", "value": "New: A brand-new, unused, unopened, undamaged item..." },
-              { "attribute": "Type", "value": "Sticker" },
-              { "attribute": "Theme", "value": "Cartoon, Comics" },
-              { "attribute": "Brand", "value": "Unbranded" }
-            ]
-          }
-        ]
-      }
-    ]
-  },
-  "stock": {
-    "status_text": "More than 10 available",
-    "buyer_limit": { "min": 1, "max": 30 },
-    "units_sold": 129
-  },
-  "delivery": {
-    "origin": "San Diego, California, United States",
-    "destination": { "country": "United States", "country_code": "US", "postal_code": "33138" },
-    "availability": "available",
+  "variations": {
     "options": [
-      {
-        "carrier": "USPS First Class\u00ae",
-        "is_free": true,
-        "delivery_window": { "type": "between", "dates": ["Fri, May 15", "Wed, May 20"] }
-      }
+      { "name": "Width", "values": ["1mm", "1.5mm", "2mm", "2.5mm"] },
+      { "name": "Length", "values": ["16\" inches", "18\" inches", "20\" inches", "24\" inches"] }
     ]
   },
-  "return_policies": [
-    { "heading": "Returns", "details": ["Accepted within 30 days"] },
-    { "heading": "Returns shipping", "details": ["Buyer pays return shipping..."] },
-    { "heading": "Refund", "details": ["Money Back"] }
-  ],
-  "accepted_payments": {
-    "methods": ["PayPal", "Venmo", "Visa", "Master Card", "Discover", "Diners Club"]
-  },
-  "seller": {
-    "account_type": "store",
-    "display_name": "torrey pine artcraft collectable",
-    "handle": "torreypineartcraftcollectable",
-    "member_since": "Joined Aug 2005",
-    "total_sales": 58000,
-    "feedback_score": 10284,
-    "approval_rate": 99.7,
-    "store_url": "https://www.ebay.com/str/torreypineartcraftcollectable",
-    "reply_time_hours": 24,
-    "performance_scores": [
-      { "criterion": "Accurate description", "score": 5.0 },
-      { "criterion": "Shipping speed", "score": 4.9 },
-      { "criterion": "Communication", "score": 5.0 }
-    ]
-  },
-  "trust_signals": [
-    { "label": "eBay Money Back Guarantee", "details": ["Get the item you ordered or your money back."] }
-  ],
-  "related_items": [
-    {
-      "listing_id": "365401771154",
-      "name": "100Pcs Funny Network Hacker Programming Fun Cartoon IT Engineer Stickers",
-      "url": "https://www.ebay.com/itm/365401771154",
-      "price": { "amount": 9.34, "currency": "USD" }
-    }
-  ]
+  "shipping": { "summary": "Free USPS First Class®", "is_free": true, "item_location": "Marietta, Georgia, United States" },
+  "returns": { "summary": "30 days returns. Seller pays for return shipping", "days": 30 },
+  "seller": { "username": "rishialexanderonline", "name": "Rishi Alexander", "feedback_percent": 99.8, "feedback_score": 130644, "items_sold": 535000 },
+  "seller_feedback": { "total_count": 156716, "this_item_count": 4281 }
 }
 ```
 
-</details>
+*Trimmed for readability.*
 
-## Error Handling
+## 🚀 Unlimited Free eBay Data — Get It in 60 Seconds
 
-```python
-response = requests.get(
-    "https://ebay-scraper.omkar.cloud/ebay/items/search",
-    params={"keyword": "developer stickers"},
-    headers={"API-Key": "YOUR_API_KEY"}
-)
-
-if response.status_code == 200:
-    data = response.json()
-elif response.status_code == 401:
-    # Invalid API key
-    pass
-elif response.status_code == 429:
-    # Rate limit exceeded
-    pass
+1️⃣ Clone and install:
+```bash
+git clone https://github.com/omkarcloud/ebay-scraper
+cd ebay-scraper
+python -m pip install -r requirements.txt
 ```
 
-## FAQs
+2️⃣ Start the API:
+```bash
+python run.py
+```
 
-### What data does the API return?
+eBay sits behind Akamai, which lets only some addresses see its search and item pages, and it prices every page in the visitor's own country. Every request is plain HTTP, no browser.
 
-**Search Items** returns per listing:
-- Name, price (fixed or price range), condition, image
-- Seller handle, feedback count, approval rate
-- Delivery info, return policy
-- Units sold, watcher count, promo text
-- Sponsored/promoted flag, top-rated flag
+**So use a rotating US residential proxy: each new session then gets a fresh US address, and the scraper keeps the ones eBay lets in.** Set it like this: `EBAY_PROXY=http://user:pass@host:port python run.py`.
 
-Plus top-level: `count`, `per_page`, `current_page`, `total_pages`, `next`, `previous`, `query_used` (the keyword eBay actually searched after spelling correction), `category_filters`, and `suggested_searches`.
+The first search or item call can take up to a minute while the scraper finds an address eBay lets in. Got a `502`? eBay refused every address it tried: call again.
 
-**Get Item** returns 40+ fields including:
-- Full title, summary, description URL
-- Purchase options (Buy It Now price, auction bids, best offer)
-- Multi-resolution image gallery
-- Item specifications and attributes
-- Stock availability and buyer limits
-- Shipping carrier, cost, delivery window, handling time
-- Return policies and refund terms
-- Accepted payment methods and financing options
-- Seller profile: name, feedback score, approval rate, sales count, response time, performance scores, recent feedback
-- Product variants with pricing per combination
-- Trust signals and related items
+3️⃣ Get your first data:
+```bash
+curl "http://localhost:8000/items/details?item=144299527116"
+```
 
-All in structured JSON. Ready to use in your app.
+```json
+{
+  "item_id": "144299527116",
+  "title": "Real 925 Sterling Silver Diamond Cut Popcorn Chain Necklace Made in Italy",
+  "subtitle": "Brand Name✔ Genuine Silver Jewelry✔ Stamped 925 Italy✔",
+  "link": "https://www.ebay.com/itm/144299527116",
+  "status": "active",
+  "price": { "amount": 11.89, "max_amount": 59.49, "currency": "USD" },
+  "condition": "New with packaging",
+  "availability": "More than 10 available",
+  "sold_count": 11098,
+  "watchers": 4408,
+  "brand": "Rishi Alexander",
+  "shipping": {
+    "summary": "Free 2-4 day delivery",
+    "is_free": true,
+    "delivery": "Get it between Fri, Dec 4 and Mon, Dec 7 to 10001",
+    "item_location": "Marietta, Georgia, United States"
+  },
+  "returns": { "summary": "30 days returns. Seller pays for return shipping", "days": 30 },
+  "seller": { "username": "rishialexanderonline", "name": "Rishi Alexander", "feedback_percent": 99.8, "items_sold": 535000 }
+}
+```
 
-### How accurate is the data?
+All 9 endpoints are now live at `http://localhost:8000`.
 
-Data is pulled from eBay in real time. Every API call fetches live data — not cached or stale results. Prices, availability, seller ratings, and shipping costs reflect what's on eBay right now.
+## 📚 Endpoints
 
-### Which eBay marketplaces are supported?
+9 endpoints cover everything you need.
 
-All of them. Pass the `marketplace` parameter with any eBay domain — `ebay.com`, `ebay.co.uk`, `ebay.de`, `ebay.fr`, `ebay.com.au`, and every other regional storefront.
+| Endpoint | Path | Returns |
+|---|---|---|
+| Item Details | `/items/details` | A full listing: price, stock, sold count, watchers, variations and seller |
+| Item Suggestions | `/items/suggestions` | The searches eBay suggests while a buyer types |
+| Search Items | `/items/search` | Listings with 10 filters, 6 sort orders, up to 240 per page |
+| Product Details / Reviews | `/products/details`, `/products/reviews` | Catalog products: specs, ratings, cheapest listings and every review |
+| Seller Details | `/sellers/details` | Store name, location, positive feedback, items sold and followers |
+| Seller Items | `/sellers/items` | Every listing of a seller, with the same filters as search |
+| Seller Reviews | `/sellers/reviews` | Every feedback with comment, item, reply and 12-month totals |
+| Categories | `/categories/list` | All 1,406 eBay categories with the IDs search takes |
 
-You get localized listings, prices in local currency, and region-specific shipping data.
+## 🔍 Exploring Parameters
 
-### Can I get auction data too, or just Buy It Now?
+The same API is published on RapidAPI, and its playground is the easiest place to try parameters and see raw responses. Once a request looks right, run it locally for **unlimited free** data.
 
-Both. The Get Item endpoint returns all purchase options available on a listing — Buy It Now price, current auction bid, bid count, auction end time, and whether a reserve price has been met. Whatever's on the listing page, you get it.
+1. [Subscribe to the free plan](https://rapidapi.com/OmkarCloud/api/best-ebay-scraper-free-1000-calls/pricing) — 1,000 calls/month, no credit card.
+2. [Try the endpoints in the playground](https://rapidapi.com/OmkarCloud/api/best-ebay-scraper-free-1000-calls/playground) — every param is pre-filled, so you see real data in one click.
+3. Copy the generated code and replace `https://best-ebay-scraper-free-1000-calls.p.rapidapi.com` with `http://localhost:8000`. It will now run against your local API.
 
-### How does the `ship_to_country` parameter work?
+```python
+import requests
 
-Pass any ISO alpha-2 country code (e.g., `DE` for Germany, `JP` for Japan) to the Get Item endpoint. The API returns shipping costs, carrier options, delivery windows, and import duties calculated for that destination.
+# generated by the playground, host swapped for the local API
+response = requests.get(
+    "http://localhost:8000/items/details",
+    params={"item": "144299527116"},
+)
+print(response.json())
+```
 
-Skip it, and you get default US-based shipping data.
+## 💬 Have Questions? We Have Answers.
 
-## Rate Limits
+You're a developer — we know how hard completing a project can be. So we offer full support: just message us and we'll reply ✅ with a solution within 1 working day.
 
-| Plan | Price | Requests/Month |
-|------|-------|----------------|
-| Free | $0 | 25 |
-| Starter | $16 | 800 |
-| Grow | $48 | 2,400 |
-| Scale | $148 | 7,400 |
+[![Message Us on WhatsApp about eBay Scraper](https://raw.githubusercontent.com/omkarcloud/assets/master/images/whatsapp-us.png)](https://www.omkar.cloud/l/ebay-scraper-github-whatsapp)
 
-## Questions? We have answers.
+[![Ask Us by Email about eBay Scraper](https://raw.githubusercontent.com/omkarcloud/assets/master/images/ask-on-email.png)](mailto:happy.to.help@omkar.cloud?subject=Help%20with%20eBay%20Scraper%20API&body=I%20need%20help%20using%20the%20eBay%20Scraper%20API.)
 
-Reach out anytime. We will solve your query within 1 working day.
+## ⚡ Popular Scrapers by Omkar Cloud
 
-[![Contact Us on WhatsApp about eBay Scraper](https://raw.githubusercontent.com/omkarcloud/assets/master/images/whatsapp-us.png)](https://www.omkar.cloud/l/ebay-scraper-github-whatsapp)
+- [**Google Maps Scraper (3,100+ GitHub Stars)**](https://github.com/omkarcloud/google-maps-scraper) — type "dentists in New York", get every business as a ready-to-call lead list: phones, emails, websites & reviews. Up to 100K free leads/month.
+- [**G2 Scraper**](https://www.omkar.cloud/tools/g2-scraper) — G2 product details, ratings & AI-found contacts
+- [**Website Email Contact Scraper**](https://www.omkar.cloud/tools/website-email-contact-scraper) — emails, phones & socials from any website
+- [**AliExpress Scraper**](https://www.omkar.cloud/tools/aliexpress-scraper-api) — live product details, SKU variants, stock & shipping
+- [**Booking Scraper**](https://www.omkar.cloud/tools/booking-scraper) — Booking.com hotels: prices, ratings, rooms & amenities
+- [**Etsy Scraper**](https://www.omkar.cloud/tools/etsy-scraper) — Etsy products: prices, discounts, shops & variations
 
-[![Contact Us on Email about eBay Scraper](https://raw.githubusercontent.com/omkarcloud/assets/master/images/ask-on-email.png)](mailto:happy.to.help@omkar.cloud?subject=eBay%20Scraper%20API%20Question)
+## ⭐ Love It? [Star It ⭐!](https://github.com/omkarcloud/ebay-scraper)
+
+Star the repo ⭐ and become my star hero!
+
+It's just 1 click, but it means the world to me.
+
+[![Star us on GitHub](https://raw.githubusercontent.com/omkarcloud/google-maps-scraper/master/screenshots/star-us.png)](https://github.com/omkarcloud/ebay-scraper)

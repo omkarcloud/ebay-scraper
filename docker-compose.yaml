@@ -1,0 +1,12 @@
+services:
+  ebay-scraper:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      # A rotating US residential proxy: eBay lets only some addresses see its
+      # search and item pages, and prices every page in the visitor's own country.
+      # Unset, requests go out from your own connection.
+      # - EBAY_PROXY=http://user:pass@host:port
