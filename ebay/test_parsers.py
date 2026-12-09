@@ -1104,3 +1104,15 @@ def test_the_us_search_line_from_a_price_with_coupon_is_a_promotion_not_a_place(
     card = P._new_card("1", "t", "l", None, 1)
     P._read_lines(card, [["from China"], ["From $50.99 with coupon"]], refs.site("CA"), lang.words("en"))
     assert card["location"] == "China" and card["promotions"] == ["From $50.99 with coupon"]
+
+
+def test_a_store_with_a_response_time_row_keeps_its_seller_name():
+    """Some stores print a fourth About row ("Antwortzeit: innerhalb 6 Stunden"): the rows are told by their labels."""
+    seller = P.parse_seller(fixture("de_seller_store_wuerstchentheke_about.html"), "https://www.ebay.de/str/wuerstchentheke", "DE")
+    assert seller["username"] == "wuerstchentheke" and seller["location"] == "Deutschland"
+    assert seller["member_since"] == "2003-08-28" and seller["feedback_link"].endswith("/fdbk/feedback_profile/wuerstchentheke")
+    for language, labels in (("de", ("Standort:", "Angemeldet seit:", "Verkäufer:")), ("fr", ("Lieu :", "Membre depuis :", "Vendeur :")),
+                             ("it", ("Luogo:", "Utente dal:", "Venditore:")), ("es", ("Ubicación:", "Usuario desde:", "Vendedor:")),
+                             ("en", ("Location:", "Member since:", "Seller:"))):
+        table = lang.words(language).table("info")
+        assert [table[label.rstrip(": \u00a0").lower()] for label in labels] == ["location", "member_since", "seller"]

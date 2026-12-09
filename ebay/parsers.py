@@ -688,7 +688,9 @@ def _feedback_row(tr, site, words):
         "feedback_id": tr.get("data-feedback-id"),
         "rating": (rating.get("data-test-type") or "").lower() or None if rating is not None else None,
         "comment": comment_text,
-        "is_automated": any(words.match("automated_row", text) for text in side),
+        # eBay's own feedback stands where the buyer would: "eBay automated feedback", no "Buyer: name", no score
+        "is_automated": (any(words.match("automated_row", text) for text in side)
+                         or (site.language != "en" and bool(who) and not colon and score is None)),
         "is_verified_purchase": any(words.match("verified_row", text) for text in side),
         "when": when,
         "item": {"item_id": item_id, "title": item_title,
@@ -915,8 +917,9 @@ def parse_seller(html, link, country=None):
     store) -> one seller record. Both pages share the seller card and the
     About block; only a user page prints its feedback counts. The card's
     numbers and the About rows are read by their order, the same on every
-    site: positive feedback (the one with a %), items sold, followers;
-    location, member since (the date), seller."""
+    site: positive feedback (the one with a %), items sold, followers. The
+    About rows (location, member since, seller) are told by their labels in
+    the site's language."""
     site = refs.site(country)
     words = lang.words(site.language)
     soup = _soup(html)
@@ -928,13 +931,18 @@ def parse_seller(html, link, country=None):
     logo = card.select_one("img.str-header__logo--img") if card is not None else None
     banner = soup.select_one(".str-header__banner img")
     feedback_text = None
-    counts = []
+    stats = {"sold": None, "followers": None}
+    patterns = words.table("stats")
     for div in (card.select(".str-seller-card__store-stats-content > div") if card is not None else []):
         text = _text(div) or ""
-        if "%" in text and feedback_text is None:
+        if "%" in text and feedback_text is None:              # "99.6% positive feedback"
             feedback_text = text
         elif re.search(r"\d", text):
-            counts.append(lang.count(_text(div.select_one(".BOLD")) or text))
+            # "167K items sold", "7.1K followers": by the site's words, else by their order on the card
+            kind = next((k for k in stats if re.search(patterns[k], text, re.I)), None) or next(
+                (k for k in stats if stats[k] is None), None)
+            if kind and stats[kind] is None:
+                stats[kind] = lang.count(_text(div.select_one(".BOLD")) or text)
     feedback_count = None
     if feedback_text:
         match = re.search(r"\(([^()]*\d[^()]*)\)", feedback_text)
@@ -947,15 +955,19 @@ def parse_seller(html, link, country=None):
         body = about.select_one(".str-about-description__description span")
         description = html_to_text(body.decode_contents()) if body is not None else None
         description = description.strip() if description and description.strip() else None
+        # "Location: United States", "Member since: Mar 04, 2004", "Seller: onlyonedeal", and on some
+        # stores a further row ("Antwortzeit: innerhalb 6 Stunden"): each is told by its label
+        labels = words.table("info")
         for span in about.select(".str-about-description__seller-info > span"):
             parts = [_text(s) for s in span.find_all("span", recursive=False)]
-            if len(parts) < 2 or not parts[1]:
+            if len(parts) < 2 or not parts[0] or not parts[1]:
                 continue
-            if _date(parts[1]):
-                member_since = member_since or _date(parts[1])
-            elif location is None:
+            kind = labels.get(parts[0].rstrip(": \u00a0").lower())
+            if kind == "location":
                 location = parts[1]
-            else:
+            elif kind == "member_since":
+                member_since = _date(parts[1])
+            elif kind == "seller":
                 seller_name = parts[1]
     username = seller_name or (None if has_store else name)
     if username is None and not has_store and page_link:
@@ -988,8 +1000,8 @@ def parse_seller(html, link, country=None):
         "is_top_rated": soup.select_one(".str-top-rated-seller") is not None,
         "positive_feedback_percent": float(percent) if percent is not None else None,
         "feedback_count": feedback_count,
-        "items_sold": counts[0] if counts else None,
-        "followers": counts[1] if len(counts) > 1 else None,
+        "items_sold": stats["sold"],
+        "followers": stats["followers"],
         "feedback_last_12_months": ratings,
         "store_categories": categories,
         "feedback_link": refs.feedback_link(username.lower(), site.country) if username else None,

@@ -89,17 +89,13 @@ PAGE_TIMEOUT = 40        # a search page is about 2 MB (4 MB at 240 rows)
 HOME_TIMEOUT = 20        # the home page of an address being tried
 OPEN_TIMEOUT = 15
 
-# A Safari session sends the profile's own headers; the referer is what a
-# visitor arriving from the home page sends.
-SAFARI_HEADERS = {"referer": HOME}
-
-
 def _home(site):
     return site.origin + "/"
 
 
 def _from_home(site, headers=None):
-    """`headers` (or none) with the referer of a visitor arriving from the site's home page."""
+    """`headers` (or none) with the referer of a visitor arriving from the site's home page.
+    A Safari session sends the profile's own headers and this referer alone."""
     return dict(headers or {}, referer=_home(site))
 
 
@@ -143,7 +139,6 @@ BLOCK_TITLES = ("Error Page | eBay", "Security Measure | eBay")
 # service that renders it names itself the same on every site.
 CHALLENGE_MARK = '"serviceName":"splashui"'
 SIGN_IN_TITLE = "Sign in or Register | eBay"
-NO_ITEM_TITLES = ("Discover | eBay", "Discover  | eBay")
 USER_MISSING = "Sorry, this user was not found."
 STORE_MISSING = "Sorry, this store was not found."
 FEEDBACK_MISSING = "There seems to be a problem loading the page."
