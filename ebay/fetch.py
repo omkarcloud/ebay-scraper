@@ -58,6 +58,7 @@ Failure taxonomy (scraper_errors, mapped to HTTP by route_glue):
 """
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -149,6 +150,16 @@ FEEDBACK_MISSING = "There seems to be a problem loading the page."
 # listing's own page is titled with the listing's name.
 SELLER_MARK = "str-seller-card"
 FEEDBACK_MARK = "userDetails"
+
+# The country an item page priced shipping for: the visitor's, as eBay reads the exit.
+_SHIP_TO_RE = re.compile(r'"ViewerShipToLocation"[^{}]*?"country":"([A-Z]{2})"')
+
+
+def ship_to_country(text):
+    """The two-letter country an item page's shipping is worked out for, or None
+    when the page does not say."""
+    match = _SHIP_TO_RE.search(text or "")
+    return match.group(1) if match else None
 
 
 class EbayUpstreamError(UpstreamError):
@@ -405,6 +416,8 @@ def _retired(ident, reason):
     if reason == "clear":
         return
     addresses = _books[getattr(ident, "site", US).country]
+    if getattr(ident, "misplaced", False):
+        return                               # an address eBay reads as another country is not kept
     if reason == "refused" and not ident.served:
         addresses.strike(ident.address)
     else:
@@ -437,11 +450,19 @@ def _answer(resp, label, follow):
     return _read(resp, label)
 
 
-def _page(url, label, follow=True):
+def _page(url, label, follow=True, accept=None):
     """GET a page on a pooled Safari session -> (status, text, final link).
-    A refused session is retired, so the retry rides another one."""
+    A refused session is retired, so the retry rides another one.
+    `accept(text)` False (an item page whose shipping was priced for another
+    country: eBay reads the exit as being there) retires the session and its
+    address like a refusal; the page is the answer when the retries end
+    without a better one. On your own connection (no proxy for the site)
+    there is no other exit to ask from: the page is taken as it is."""
     site = refs.site_of(url)
     headers = _from_home(site)
+    unwanted = []
+    if not _exit_in(config.EBAY_EXIT, site):
+        accept = None
 
     def once():
         with _pages.lend(_key(site)) as sess:
@@ -455,9 +476,19 @@ def _page(url, label, follow=True):
             except EbayBlocked:
                 sess.dead = True
                 raise
+            if accept is not None and not accept(answer[1]):
+                unwanted.append(answer)
+                sess.dead = True
+                sess.misplaced = True              # its address is read as another country: not kept
+                raise EbayUpstreamError(f"{label}: priced for another country on this exit")
             sess.served += 1
             return answer
-    return _retrying(once)
+    try:
+        return _retrying(once)
+    except EbayUpstreamError:
+        if unwanted:
+            return unwanted[-1]
+        raise
 
 
 # ---- PLAIN and OPEN: one Chrome session per thread on config.EBAY_PLAIN_EXIT -------
@@ -561,11 +592,20 @@ def fetch_item(item_id, country=None):
     """GET an item page -> (html, is_ended). An ended listing answers HTTP
     404 with its own page (title, last price, end date), or redirects to
     its catalog product: then the listing itself is asked for again with the
-    site's own `nordt` link. A listing that never existed is EbayNotFound."""
+    site's own `nordt` link. A listing that never existed is EbayNotFound.
+    The page is taken from an exit eBay reads as being in the site's country
+    (the page says which country it priced shipping for), from another exit
+    when the first is read as elsewhere."""
     label = f"item {item_id}"
-    status, text, link = _page(refs.item_link(item_id, country), label)
+    home = refs.site(country).exit.upper()       # the country a visitor of this site is in ("GB" for the UK site)
+
+    def at_home(text):
+        """False for a page whose shipping was priced for another country: eBay
+        read the exit as being there ("Kein Versand nach USA" on www.ebay.de)."""
+        return ship_to_country(text) in (None, home)
+    status, text, link = _page(refs.item_link(item_id, country), label, accept=at_home)
     if "/p/" in link and "/itm/" not in link:
-        status, text, link = _page(refs.item_link(item_id, country) + "?nordt=true&orig_cvip=true", label)
+        status, text, link = _page(refs.item_link(item_id, country) + "?nordt=true&orig_cvip=true", label, accept=at_home)
     if status in (404, 410) and _page_title(text[:20000]).split("|")[0].strip() in ("", "Discover"):
         raise EbayNotFound(f"{label} not found")
     if "/itm/" not in link and status == 200:

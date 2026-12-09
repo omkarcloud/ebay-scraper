@@ -95,7 +95,7 @@ def test_an_unfollowed_redirect_to_the_challenge_page_is_a_refusal(monkeypatch):
     with pytest.raises(fetch.EbayUpstreamError, match="sign-in"):
         fetch._answer(Answer(302, "", location="https://signin.ebay.com/ws/eBayISAPI.dll?SignIn"), "seller x", follow=False)
     # so a challenged user page is never read as "this seller has no store, so there is no such seller"
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: fetch._answer(challenge, label, follow))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: fetch._answer(challenge, label, follow))
     with pytest.raises(fetch.EbayBlocked):
         fetch.fetch_seller("onlyonedeal")
 
@@ -380,7 +380,7 @@ def test_fetch_item_tells_ended_from_never_existed(monkeypatch):
         "https://www.ebay.com/itm/158181277298": (404, fixture("item_158181277298_ended.html"), "https://www.ebay.com/itm/158181277298"),
         "https://www.ebay.com/itm/999999999999": (404, fixture("item_not_found.html"), "https://www.ebay.com/itm/999999999999"),
     }
-    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True: pages[url])
+    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True, accept=None: pages[url])
     assert fetch.fetch_item("156831672234")[1] is False
     html, is_ended = fetch.fetch_item("158181277298")
     assert is_ended is True and "Creative Labs" in html
@@ -391,7 +391,7 @@ def test_fetch_item_tells_ended_from_never_existed(monkeypatch):
 def test_fetch_item_asks_again_when_sent_to_the_product_page(monkeypatch):
     asked = []
 
-    def page(url, label, follow=True):
+    def page(url, label, follow=True, accept=None):
         asked.append(url)
         if "nordt" in url:
             return 404, fixture("item_158181277298_ended.html"), url
@@ -423,7 +423,7 @@ def test_fetch_seller_user_page_store_link_and_unknown(monkeypatch):
         "https://www.ebay.com/str/only1deal?_tab=about": (200, fixture("seller_store_only1deal_about.html")),
         "https://www.ebay.com/str/zzqqxx?_tab=about": (410, fixture("seller_store_unknown.html")),
     }
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: (*pages[url], url))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: (*pages[url], url))
     assert fetch.fetch_seller("matteastw00d")[1] == "https://www.ebay.com/usr/matteastw00d"
     assert fetch.fetch_seller("store:only1deal")[1] == "https://www.ebay.com/str/only1deal"
     with pytest.raises(fetch.EbayNotFound):
@@ -433,19 +433,19 @@ def test_fetch_seller_user_page_store_link_and_unknown(monkeypatch):
 
 
 def test_fetch_feedback_unknown_user_is_not_found(monkeypatch):
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: (200, fixture("feedback_unknown_user.html"), url))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: (200, fixture("feedback_unknown_user.html"), url))
     with pytest.raises(fetch.EbayNotFound):
         fetch.fetch_feedback("zzqqxx")
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: (200, fixture("feedback_past_end.html"), url))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: (200, fixture("feedback_past_end.html"), url))
     assert "onlyonedeal" in fetch.fetch_feedback("onlyonedeal", page=5000)       # a page past the end is a real page
 
 
 def test_fetch_product_and_reviews_unknown_are_not_found(monkeypatch):
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: (404, fixture("product_unknown.html"), url))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: (404, fixture("product_unknown.html"), url))
     with pytest.raises(fetch.EbayNotFound):
         fetch.fetch_product("99999999999991")
     # an unknown product's reviews answer HTTP 200 with the home page
-    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True: (200, fixture("product_reviews_unknown.html"), "https://www.ebay.com/"))
+    monkeypatch.setattr(fetch, "_plain", lambda url, label, follow=True, accept=None: (200, fixture("product_reviews_unknown.html"), "https://www.ebay.com/"))
     with pytest.raises(fetch.EbayNotFound):
         fetch.fetch_product_reviews("99999999999991")
     known = "https://www.ebay.com/urw/Apple-iPhone-15-Pro/product-reviews/12072564491"
@@ -467,7 +467,7 @@ def test_plain_falls_back_to_a_page_session_when_every_retry_is_refused(monkeypa
             return Answer(403, fixture("blocked_error_page.html"), server="AkamaiGHost")
     monkeypatch.setattr(fetch, "_primed_session", lambda: Refusing())
     monkeypatch.setattr(fetch, "_drop_session", lambda: None)
-    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True: (200, PAGE, url))
+    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True, accept=None: (200, PAGE, url))
     assert fetch._plain("https://www.ebay.com/p/1", "product 1") == (200, PAGE, "https://www.ebay.com/p/1")
 
 
@@ -548,7 +548,7 @@ def test_the_calls_ask_the_countrys_site(monkeypatch):
     assert api._default_zip("US") == config.EBAY_DEFAULT_ZIP and api._default_zip("UK") == "EC1A 1BB"
     asked = []
 
-    def page(url, label, follow=True):
+    def page(url, label, follow=True, accept=None):
         asked.append(url)
         return 200, PAGE, url
     monkeypatch.setattr(fetch, "_page", page)
@@ -580,7 +580,7 @@ def test_not_found_pages_are_told_without_their_words(monkeypatch):
             return 410, fixture("uk_seller_store_unknown.html"), url
         return 200, fixture("fr_seller_user_unknown.html" if "nobody" in url else "fr_seller_store_rarewaves_about.html"), url
     monkeypatch.setattr(fetch, "_plain", plain)
-    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True: (404, fixture("fr_item_not_found.html"), url))
+    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True, accept=None: (404, fixture("fr_item_not_found.html"), url))
     with pytest.raises(fetch.EbayNotFound):
         fetch.fetch_seller("nobody", "FR")
     with pytest.raises(fetch.EbayNotFound):
@@ -597,3 +597,29 @@ def test_the_captcha_page_is_a_refusal_in_any_language():
               '{"serviceName":"splashui"}}\'></script></head><body>' + "x" * 300 + "</body></html>")
     with pytest.raises(fetch.EbayBlocked, match="Security Measure"):
         fetch._read(Answer(200, german), "search")
+
+
+def test_an_item_page_priced_for_another_country_is_asked_again_on_another_session(monkeypatch):
+    """eBay reads some exits as being elsewhere ("Kein Versand nach USA" on www.ebay.de): the item
+    page says which country it priced shipping for, and one that is not the site's is not taken."""
+    def ships_to(cc):
+        return PAGE.replace("</body>", '<script>{"shipToLocation":{"__typename":"ViewerShipToLocation",'
+                                       f'"city":null,"country":"{cc}","postalCode":"1"}}}}</script></body>')
+    assert fetch.ship_to_country(ships_to("US")) == "US" and fetch.ship_to_country(PAGE) is None
+    # on your own connection there is no other exit: the page is taken, the session lives on
+    monkeypatch.setattr(config, "EBAY_EXIT", None)
+    monkeypatch.setattr(config, "EBAY_PROXIES", {}, raising=False)
+    own = pooled(monkeypatch, Curl([Answer(200, ships_to("IN"), url=DE + "/itm/1")]))
+    assert fetch.ship_to_country(fetch.fetch_item("156831672233", "DE")[0]) == "IN" and not own[0].dead
+    fetch._pages.reset()
+    monkeypatch.setattr(config, "EBAY_PROXIES", {"DE": "http://u:p@proxy.example:1"}, raising=False)
+    first, second = Curl([Answer(200, ships_to("US"), url=DE + "/itm/1")]), Curl([Answer(200, ships_to("DE"), url=DE + "/itm/1")])
+    made = pooled(monkeypatch, first, second)
+    html, ended = fetch.fetch_item("156831672234", "DE")
+    assert fetch.ship_to_country(html) == "DE" and ended is False
+    assert made[0].dead and made[0].misplaced and fetch._books["DE"].take() is None      # that address is not kept
+    # every session read as elsewhere: the page is still the answer
+    monkeypatch.setattr(config, "MAX_RETRIES", 2)
+    pooled(monkeypatch, Curl([Answer(200, ships_to("IT"), url=DE + "/itm/1")]), Curl([Answer(200, ships_to("IT"), url=DE + "/itm/1")]))
+    fetch._pages.reset()
+    assert fetch.ship_to_country(fetch.fetch_item("156831672235", "DE")[0]) == "IT"
