@@ -173,7 +173,7 @@ _ENGLISH = {
     "buy_now": r"buy it now",
     "best_offer": r"or best offer",
     "bids": rf"{_N} bids?",
-    "located": r"(?:located in|from) (.+)",
+    "located": r"located in (.+)|(?-i:from) ((?-i:[A-Z]).+)",
     "free_returns": r"free returns",
     "sold": rf"{_N}\+? sold",
     "watchers": rf"{_N}\+? watchers?",

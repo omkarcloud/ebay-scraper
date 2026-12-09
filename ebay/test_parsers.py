@@ -962,7 +962,7 @@ def test_de_item():
     assert seller["items_sold"] == 70169 and seller["member_since"] == "2011-07"
     feedback = item["seller_feedback"]
     assert feedback["total_count"] == 22079 and feedback["this_item_count"] == 5 and len(feedback["this_item"]) == 5
-    assert item["condition_description"].endswith("Weitere Einzelheiten im Angebot des Verkäufers")
+    assert item["condition_description"].endswith("Weitere Einzelheiten im Angebot des Verkäufers.")   # the link after it is cut
     assert [c["category_id"] for c in item["categories"]][1:] == ["58058", "3676", "33963"]
 
 
@@ -1069,7 +1069,7 @@ def test_fr_product_and_its_reviews():
 def test_categories_of_the_canadian_and_uk_sites():
     tops = P.parse_categories(fixture("ca_categories_all.html"), "CA")      # links to searches: ...?_sacat=<id>
     assert len(tops) == 35 and tops[0]["name"] == "Collectibles" and tops[0]["category_id"] == "1"
-    assert tops[0]["children"][0] == {"category_id": "34", "name": "Advertising",
+    assert tops[0]["children"][0] == {"category_id": "34", "name": "Advertising - Collectibles",
                                       "link": "https://www.ebay.ca/sch/i.html?_fsrp=1&_sacat=34"}
     assert all(child["category_id"] for top in tops for child in top["children"])
     tops = P.parse_categories(fixture("uk_categories_all.html"), "UK")      # browse nodes alone: no category ids
@@ -1095,3 +1095,12 @@ def test_spanish_card_lines():
     assert card["labels"] == ["Último", "Casi no quedan"] and card["notes"] == ["Vendedor profesional"]
     free = P._shipping("Envío gratis", site, words)
     assert free == {"amount": 0, "currency": "EUR", "is_free": True, "text": "Envío gratis"}
+
+
+def test_the_us_search_line_from_a_price_with_coupon_is_a_promotion_not_a_place():
+    """www.ebay.ca prints "from China" for where an item is; "From $153.29 with coupon" is a promotion."""
+    result = P.parse_search(fixture("search_necklace_rail_div.html"), 1, 60)
+    assert result["items"][0]["promotions"] == ["From $153.29 with coupon"] and result["items"][0]["location"] != "$153.29 with coupon"
+    card = P._new_card("1", "t", "l", None, 1)
+    P._read_lines(card, [["from China"], ["From $50.99 with coupon"]], refs.site("CA"), lang.words("en"))
+    assert card["location"] == "China" and card["promotions"] == ["From $50.99 with coupon"]

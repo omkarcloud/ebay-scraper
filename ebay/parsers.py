@@ -168,7 +168,7 @@ def _seller_line(text, words):
     match = re.match(rf"^(?:(\S+)\s+)?([\d.,]+)\s?% {words.pattern('positive').pattern}\s*\(([^()]+)\)$", text or "", re.I)
     if not match:
         return None
-    return match.group(1), lang.number(match.group(2)), lang.count(match.group(3))
+    return match.group(1), float(lang.number(match.group(2))), lang.count(match.group(3))
 
 
 def _card_seller(rows, words):
@@ -231,7 +231,7 @@ def _read_lines(card, rows, site, words):
         elif words.match("coupon_price", joined) and len(texts) > 1 and _priced(texts[0], site.currency):
             card["coupon_price"] = money(texts[0], site.currency)
         elif (match := words.match("located", joined)):
-            card["location"] = match.group(1)
+            card["location"] = next(group for group in match.groups() if group)
         elif words.match("free_returns", joined):
             card["has_free_returns"] = True
         elif (match := words.match("sold", joined)):
@@ -620,6 +620,7 @@ def parse_categories(html, country=None):
     links are returned with a null id (a search answer's `categories` carry
     the ids)."""
     soup = _soup(html)
+    has_ids = any(refs.category_link_id(a.get("href")) for a in soup.select("a[href]"))
     tops = []
     seen = set()
     for heading in soup.select("h2"):
@@ -627,31 +628,28 @@ def parse_categories(html, country=None):
         container = heading.find_parent(["section", "div"])
         if not name or container is None:
             continue
-        top_link = heading.find("a") or heading.find_parent("a") or container.find("a", href=_CATEGORY_LINK_RE)
+        top_link = (heading.find("a") or container.find("a", href=re.compile(r"/b/"))
+                    or heading.find_parent("a") or container.find("a", href=_CATEGORY_LINK_RE))
         children = []
         for a in container.select("a[href]"):
             href = a.get("href") or ""
             if not _CATEGORY_LINK_RE.search(href):
                 continue
-            child = clean(a.get("title")) or _own_text(a) or _text(a)
-            cid = refs.category_link_id(href)
+            child = _text(a)
             link = href if "_sacat=" in href else href.split("?")[0]
-            key = (cid or link, child)
-            if not child or key in seen or child == name:
+            cid = refs.category_link_id(link)
+            key = (cid if has_ids else link, child)
+            # on a page that carries ids, a link without one (a brand outlet, a campaign page) is no category
+            if not child or (has_ids and not cid) or key in seen or child == name:
                 continue
             seen.add(key)
             children.append({"category_id": cid, "name": child, "link": link})
         if not children:
             continue
         top_href = (top_link.get("href") or "") if top_link is not None else None
-        if top_href and "_sacat=" not in top_href:
+        if top_href is not None and "_sacat=" not in top_href:
             top_href = top_href.split("?")[0]
         tops.append({"category_id": refs.category_link_id(top_href), "name": name, "link": top_href, "children": children})
-    if any(child["category_id"] for top in tops for child in top["children"]):
-        # a page that carries ids: a link without one (a brand outlet, a campaign page) is no category
-        for top in tops:
-            top["children"] = [child for child in top["children"] if child["category_id"]]
-        tops = [top for top in tops if top["children"]]
     return tops
 
 
@@ -857,8 +855,6 @@ def parse_product_reviews(html, product_id, page=1, country=None):
     if rating is None:
         match = words.search("stars", text)
         rating = float(lang.number(match.group(1))) if match else None
-    if not ratings_count and not rating:
-        rating = None                     # a product without ratings prints "0 out of 5 stars"
     histogram = []
     for li in soup.select(".reviews-histogram .ebay-review-item"):
         stars = first_int(_own_text(li.select_one(".ebay-review-item-stars")))
@@ -1298,11 +1294,13 @@ def _dash(text):
     return None if text is None or not text.strip("-– ") else text
 
 
-def _strip_cta(text, words=lang.WORDS["en"]):
-    """A value without the page's own link words at its end ("... See details")."""
+def _strip_cta(text, words=lang.WORDS["en"], period=True):
+    """A value without the page's own link words at its end ("... See details"), and without the
+    full stop before them unless `period` is False (a sentence that ends before the link keeps its own)."""
     if not text:
         return None
-    return clean(re.sub(rf"\s*\.?\s*(?:{words.pattern('links').pattern})\s*$", "", text, flags=re.I))
+    stop = r"\.?" if period else ""
+    return clean(re.sub(rf"\s*{stop}\s*(?:{words.pattern('links').pattern})\s*$", "", text, flags=re.I))
 
 
 def _item_images(modules):
@@ -1656,7 +1654,7 @@ def parse_item(html, item_id, is_ended=False, country=None):
             # without a bubble the row itself reads "New with packaging: This item is brand new ..."
             about_condition, _, about_description = values[0].partition(": ")
             condition_description = condition_description or about_description or None
-            condition_description = _strip_cta(condition_description, words)
+            condition_description = _strip_cta(condition_description, words, period=False) or ""
             continue
         if key == "sellerNotes":
             seller_notes = _strip_cta(values[0], words).strip("“”«»„\" ") if values[0] else None
