@@ -17,11 +17,68 @@ turns it into a 400).
 The filter tables are the tokens eBay's own search page puts in its filter
 links (search page captured 2026-12-01): the public value on the left, the
 site's token on the right.
+
+`country` (every route): the eBay site the answer is read from (SITES). The
+ids above are the same on every site; a link of any eBay site is accepted
+whatever the country, and the country alone names the site that is asked.
 """
 import re
+from typing import NamedTuple
 from urllib.parse import parse_qs, quote, urlparse
 
-SITE = "https://www.ebay.com"
+
+class Site(NamedTuple):
+    """One eBay site: what the `country` param chooses."""
+    country: str          # the param's value
+    host: str             # the site's own host
+    currency: str         # the currency its prices are in
+    exit: str             # the country its pages are asked from (the page's delivery place and prices follow it)
+    language: str         # the language its pages are written in (ebay/parsers.py reads labels by it)
+    country_id: str       # eBay's own id of the country: `_fcid` next to `_stpos` on a search
+    site_id: str          # eBay's id of the site: `sId` of the search box's suggestions
+    postal_code: str      # the delivery place a search is priced for when the caller names none
+    postal_re: str        # what a postal code of the country looks like
+    postal_hint: str      # the same, in words
+
+    @property
+    def origin(self):
+        return "https://" + self.host
+
+
+# The sites whose pages ebay/parsers.py reads (pages captured 2026-12-09, each
+# through exits of its own country). The country ids are the values of the
+# search page's own "Item location" / delivery-country controls, the site ids
+# the `sId` its search box sends.
+SITES = {site.country: site for site in (
+    Site("US", "www.ebay.com", "USD", "us", "en", "1", "0", "10001", r"\d{5}", "a 5-digit US ZIP code (10001)"),
+    Site("UK", "www.ebay.co.uk", "GBP", "gb", "en", "3", "3", "EC1A 1BB",
+         r"[A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2}", "a UK postcode (EC1A 1BB)"),
+    Site("DE", "www.ebay.de", "EUR", "de", "de", "77", "77", "10115", r"\d{5}", "a 5-digit German postal code (10115)"),
+    Site("FR", "www.ebay.fr", "EUR", "fr", "fr", "71", "71", "75001", r"\d{5}", "a 5-digit French postal code (75001)"),
+    Site("IT", "www.ebay.it", "EUR", "it", "it", "101", "101", "00184", r"\d{5}", "a 5-digit Italian postal code (00184)"),
+    Site("ES", "www.ebay.es", "EUR", "es", "es", "186", "186", "28001", r"\d{5}", "a 5-digit Spanish postal code (28001)"),
+    Site("CA", "www.ebay.ca", "CAD", "ca", "en", "2", "2", "M5H 2N2",
+         r"[A-Za-z]\d[A-Za-z] ?\d[A-Za-z]\d", "a Canadian postal code (M5H 2N2)"),
+    Site("AU", "www.ebay.com.au", "AUD", "au", "en", "15", "15", "2000", r"\d{4}", "a 4-digit Australian postcode (2000)"),
+)}
+DEFAULT_COUNTRY = "US"
+# The `country` param: the public value -> the key of SITES. GB is the ISO code of the UK.
+COUNTRIES = {**{country: country for country in SITES}, "GB": "UK"}
+
+SITE = SITES[DEFAULT_COUNTRY].origin
+
+
+def site(country=None):
+    """The site of a `country` value (None / "" = the US site)."""
+    return SITES[COUNTRIES[(country or DEFAULT_COUNTRY).upper()]]
+
+
+_HOSTS = {s.host: s for s in SITES.values()}
+
+
+def site_of(link):
+    """The site a link of ours is on (by its host); any other link -> the US site."""
+    return _HOSTS.get((urlparse(link or "").hostname or "").lower(), SITES[DEFAULT_COUNTRY])
 
 ITEM_ID_RE = re.compile(r"^[0-9]{9,14}$")
 EPID_RE = re.compile(r"^[0-9]{4,15}$")
@@ -63,10 +120,17 @@ BUYING_FORMATS = {
     "accepts_offers": "LH_BO",
 }
 
-# LH_PrefLoc: where the item is.
+# LH_PrefLoc: where the item is. 1 is the site's own country ("US Only",
+# "UK Only", "Deutschland"), 3 the region around it ("North America" on the
+# US and Canadian sites, "European Union" on the European ones; the
+# Australian site has none), 2 the world. us_only / north_america are the
+# names the US site's values were given first; country_only / region say
+# the same for any site.
 ITEM_LOCATIONS = {
     "us_only": "1",
+    "country_only": "1",
     "north_america": "3",
+    "region": "3",
     "worldwide": "2",
 }
 
@@ -198,12 +262,12 @@ def store_slug(seller):
     return seller[len(STORE_PREFIX):]
 
 
-def item_link(item_id):
-    return f"{SITE}/itm/{item_id}"
+def item_link(item_id, country=None):
+    return f"{site(country).origin}/itm/{item_id}"
 
 
-def product_link(epid):
-    return f"{SITE}/p/{epid}"
+def product_link(epid, country=None):
+    return f"{site(country).origin}/p/{epid}"
 
 
 def product_reviews_path(epid):
@@ -212,22 +276,23 @@ def product_reviews_path(epid):
     return f"/urw/product/product-reviews/{epid}"
 
 
-def user_link(username):
-    return f"{SITE}/usr/{quote(username)}"
+def user_link(username, country=None):
+    return f"{site(country).origin}/usr/{quote(username)}"
 
 
-def store_link(slug):
-    return f"{SITE}/str/{quote(slug)}"
+def store_link(slug, country=None):
+    return f"{site(country).origin}/str/{quote(slug)}"
 
 
-def feedback_link(username):
-    return f"{SITE}/fdbk/feedback_profile/{quote(username)}"
+def feedback_link(username, country=None):
+    return f"{site(country).origin}/fdbk/feedback_profile/{quote(username)}"
 
 
 def category_link_id(link):
-    """The numeric category id in a /b/<slug>/<id>/bn_<n> browse link, or None."""
-    match = re.search(r"/b/[^/]+/(\d+)/bn_", link or "")
-    return match.group(1) if match else None
+    """The numeric category id in a /b/<slug>/<id>/bn_<n> browse link or a
+    ...?_sacat=<id> search link (www.ebay.ca), or None."""
+    match = re.search(r"/b/[^/]+/(\d+)/bn_|[?&]_sacat=(\d+)", link or "")
+    return (match.group(1) or match.group(2)) if match else None
 
 
 def aspect_token(text):

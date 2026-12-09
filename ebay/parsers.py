@@ -1,10 +1,20 @@
 """HTML / JSON -> clean dicts for every /ebay/* endpoint. Pure functions, no I/O.
 
+Every parse_* takes `country`: the eBay site the page is from (ebay/refs.py
+SITES; None = the US site). The sites share one page structure; what differs
+is the language of the text, the number and date notation, the currency and
+the links. So a fact is read from the structure wherever the structure names
+it (a class, the order of rows, the item state's own keys), and from the
+words of the site's language only where a line of text is all there is
+(ebay/lang.py). Fixtures of the other sites: 2026-12-09, each through exits
+of its own country.
+
 What eBay serves (fixtures captured 2026-12-01 through US exits, ebay/fixtures/):
 
-  * search pages (/sch/i.html): server-rendered cards (`li.s-card`), the
-    rounded total ("57,000+ results"), the filter rail with counts, the
-    pager. Cards after a "Results matching fewer words" notice are not
+  * search pages (/sch/i.html): server-rendered cards (`li.s-card`; on
+    www.ebay.co.uk and www.ebay.de, 2026-12-09, `li.su-item-card`: the same
+    facts in other elements, both are read), the rounded total ("57,000+
+    results"), the filter rail with counts, the pager. Cards after a "Results matching fewer words" notice are not
     results of the search and are left out; so are the "Shop on eBay"
     placeholder cards (item id 123456). The "Sponsored" label is scrambled
     on every card, so it is not returned.
@@ -21,12 +31,19 @@ What eBay serves (fixtures captured 2026-12-01 through US exits, ebay/fixtures/)
 
 Value conventions:
   * money   {"amount": 44.99, "currency": "USD"}; whole units, never cents.
-            A price range adds "max_amount".
+            A price range adds "max_amount". The currency is the one printed
+            beside the amount; a bare "$" is the site's own dollar.
   * dates   ISO where the site gives a full date ("Mar 04, 2004" ->
             "2004-03-04"; the item state carries ISO timestamps). What the
             site prints only as a period stays as written: a feedback row's
             "Past 6 months", a card's "6d 20h left".
-  * counts  numbers; "45.4K" -> 45400, "11+ sold" -> 11.
+  * counts  numbers; "45.4K" -> 45400, "11+ sold" -> 11, "3.300" (German)
+            -> 3300, "436 616" (French) -> 436616.
+  * text    what the site writes stays in its language: a condition is
+            "Neu" on www.ebay.de, a delivery line "Livraison gratuite" on
+            www.ebay.fr. On the sites that print the kind of seller beside
+            the condition ("Neu · Gewerblich", "Neuf | Pro") the condition is
+            the first part and the kind of seller a note of the card.
   * keys    snake_case; `link` not `url`; booleans as questions; a missing
             value is null, the key always present.
 """
@@ -37,10 +54,10 @@ from urllib.parse import parse_qsl, unquote, urlparse
 import fastjson
 from bs4 import BeautifulSoup, Comment
 
-from ebay import refs
+from ebay import lang, refs
 from scraper_utils.dates import iso_date, iso_datetime
 from scraper_utils.text import clean, html_to_text
-from scraper_utils.values import first_float, first_int, scaled_number
+from scraper_utils.values import first_float, first_int
 
 # Currency signs as eBay prints them, longest first.
 _CURRENCIES = (
@@ -48,21 +65,27 @@ _CURRENCIES = (
     ("GBP", "GBP"), ("EUR", "EUR"), ("USD", "USD"), ("CAD", "CAD"), ("AUD", "AUD"), ("KRW", "KRW"), ("JPY", "JPY"),
     ("CHF", "CHF"), ("PLN", "PLN"), ("INR", "INR"), ("£", "GBP"), ("€", "EUR"), ("¥", "JPY"), ("₹", "INR"), ("$", "USD"),
 )
-_AMOUNT_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_AMOUNT_RE = re.compile(r"\d{1,3}(?:[\u00a0\u202f ]\d{3})+(?:,\d+)?|\d[\d.,]*\d|\d")
+_SIGNS = "|".join(re.escape(sign) for sign, _ in _CURRENCIES)
+# An amount beside its currency sign, on either side: "US $49.99", "£7.99", "EUR 12,34", "12,34 EUR".
+_PRICED_RE = re.compile(rf"(?:{_SIGNS})\s?(?:{_AMOUNT_RE.pattern})|(?:{_AMOUNT_RE.pattern})\s?(?:{_SIGNS})")
 # The condition labels of a search card's subtitle (the filter's own labels and the short forms cards print).
 _CONDITIONS = {
     "brand new", "new", "new (other)", "new with tags", "new without tags", "new with box", "new without box",
     "new with defects", "open box", "pre-owned", "used", "parts only", "for parts or not working",
     "certified - refurbished", "excellent - refurbished", "very good - refurbished", "good - refurbished",
     "seller refurbished", "refurbished", "like new", "very good", "good", "acceptable", "not specified",
+    "opened – never used", "opened - never used",
 }
+# eBay's own conversion beside a price in another currency: "(approx US $17.51)", "(circa EUR 55,73)",
+# "(environ 12,00 EUR)", "(ca. EUR 12,00)", "(aprox. 12,00 EUR)"
+_APPROX_RE = re.compile(r"(?:approx\.?|circa|ca\.|environ|aprox\.?|soit)\s+(.+)$", re.I)
 _PLACEHOLDER_ITEM = "123456"
+_ITEM_NUMBER_RE = re.compile(r"\([^()\d]{0,6}(\d{9,14})\s*\)\s*$")
 # "_oaa" rides on the link that unticks a chosen item specific
 _LINK_NOISE = ("_dcat", "rt", "_from", "_trksid", "_oac", "_oaa", "_fsrp", "_blrs", "_dmd", "_odkw", "_osacat", "_pgn")
 # The rail's "Recently used filters" group: the filters the session's earlier searches chose
 _RECENT_FILTERS = 'input[name="su-selection-group__recentlyUsedFilters"]'
-_NOT_RESULTS_RE = re.compile(r"fewer words|No exact matches", re.I)
-_SELLER_RE = re.compile(r"^(\S+)\s+([\d.]+)% positive \(([\d.,]+[KMB]?)\)$")
 
 
 def _soup(html):
@@ -84,18 +107,19 @@ def _own_text(node):
 
 
 def money(text, default_currency="USD"):
-    """"$44.99" / "US $49.99/ea" / "C $15.11" -> {"amount": 44.99, "currency": "USD"}; no number -> None.
+    """"$44.99" / "US $49.99/ea" / "C $15.11" / "EUR 12,34" / "12,34 EUR" -> {"amount": 44.99, "currency": "USD"};
+    no number -> None. `default_currency` is the site's own: what a bare "$" or no sign at all means there.
     Where the text holds eBay's own conversion ("C $25.00 (approx US $17.51)") the approximate amount is read."""
     text = clean(text)
     if not text:
         return None
-    approx = re.search(r"approx\.?\s+(.+)$", text, re.I)
+    approx = _APPROX_RE.search(text)
     if approx and _AMOUNT_RE.search(approx.group(1)):
         text = approx.group(1)
     found = _AMOUNT_RE.search(text)
     if not found:
         return None
-    amount = first_float(found.group(0))
+    amount = lang.number(found.group(0))
     if amount is None:
         return None
     currency = default_currency
@@ -103,49 +127,179 @@ def money(text, default_currency="USD"):
     after = text[found.end():].lstrip()
     for sign, code in _CURRENCIES:
         if before.endswith(sign) or after.startswith(sign):
-            currency = code
+            currency = default_currency if sign == "$" else code
             break
     return {"amount": int(amount) if amount == int(amount) else round(amount, 2), "currency": currency}
+
+
+def _all_priced(text, default_currency="USD"):
+    """Every amount of a text that stands beside a currency sign ("+£2.70 delivery in 2-3 days" ->
+    the 2.70 alone), as money()."""
+    return [money(match.group(0), default_currency) for match in _PRICED_RE.finditer(clean(text) or "")]
+
+
+def _priced(text, default_currency="USD"):
+    """The first amount of a text that stands beside a currency sign, as money(); None without one."""
+    found = _all_priced(text, default_currency)
+    return found[0] if found else None
+
+
+def _is_amount(text, default_currency="USD"):
+    """True for a text that is one amount with its currency sign and nothing else ("£74.86", "EUR 75,00")."""
+    match = _PRICED_RE.fullmatch(clean(text) or "")
+    return match is not None
 
 
 def _query(link):
     return dict(parse_qsl(urlparse(link or "").query, keep_blank_values=True))
 
 
-def _item_link(link):
-    """A card's tracking link -> the plain item link."""
+def _item_link(link, site=refs.SITES[refs.DEFAULT_COUNTRY]):
+    """A card's tracking link -> the plain item link, on the site the page is from."""
     match = re.search(r"/itm/(?:[^/?#]+/)?(\d{9,14})", link or "")
-    return refs.item_link(match.group(1)) if match else None
+    return refs.item_link(match.group(1), site.country) if match else None
 
 
 # ---- search --------------------------------------------------------------------------------------
 
-def _card_seller(rows):
+def _seller_line(text, words):
+    """"onlyonedeal 99.6% positive (45.4K)" (the name may be missing: it then stands in the span
+    before) -> (username or None, percent, count), in the site's language; anything else -> None."""
+    match = re.match(rf"^(?:(\S+)\s+)?([\d.,]+)\s?% {words.pattern('positive').pattern}\s*\(([^()]+)\)$", text or "", re.I)
+    if not match:
+        return None
+    return match.group(1), lang.number(match.group(2)), lang.count(match.group(3))
+
+
+def _card_seller(rows, words):
     """The seller row of a card: "onlyonedeal" + "99.6% positive (45.4K)"."""
     for texts in rows:
         for i, text in enumerate(texts):
-            match = re.match(r"^([\d.]+)% positive \(([\d.,]+[KMB]?)\)$", text)
-            if match:
+            found = _seller_line(text, words)
+            if found and found[0] is None:
                 username = texts[i - 1].strip() if i else None
-                return {"username": username, "feedback_percent": first_float(match.group(1)),
-                        "feedback_count": scaled_number(match.group(2)), "is_top_rated": False, "store_link": None}, texts
+                return {"username": username, "feedback_percent": found[1],
+                        "feedback_count": found[2], "is_top_rated": False, "store_link": None}, texts
     return None, None
 
 
-def _shipping(text):
+def _shipping(text, site=refs.SITES[refs.DEFAULT_COUNTRY], words=lang.WORDS["en"]):
     """A card's delivery line -> {amount, currency, is_free, text}."""
-    cost = money(text) if "$" in text or re.search(r"\d", text.split("delivery")[0]) else None
-    is_free = text.lower().startswith("free") or None
-    if cost and not is_free:
+    is_free = bool(words.match("free", text)) or None
+    cost = None if is_free else _priced(text, site.currency)
+    if cost:
         return {"amount": cost["amount"], "currency": cost["currency"], "is_free": False, "text": text}
-    return {"amount": 0 if is_free else None, "currency": "USD" if is_free else None, "is_free": bool(is_free) if is_free else None,
-            "text": text}
+    return {"amount": 0 if is_free else None, "currency": site.currency if is_free else None,
+            "is_free": bool(is_free) if is_free else None, "text": text}
 
 
-def _card(li, position):
+def _new_card(item_id, title, link, image_link, position):
+    return {
+        "item_id": item_id, "title": title, "link": link, "image": image_link, "position": position,
+        "condition": None, "subtitle": None, "attributes": [],
+        "price": None, "original_price": None, "coupon_price": None,
+        "is_auction": False, "has_buy_it_now": False, "accepts_offers": False,
+        "bid_count": None, "time_left": None, "ends": None,
+        "shipping": None, "location": None, "has_free_returns": False,
+        "sold_count": None, "watchers": None, "listed_ago": None,
+        "seller": None, "product": None, "labels": [], "promotions": [], "notes": [],
+    }
+
+
+def _condition_line(card, text):
+    """The condition line of a card on a site that prints the kind of seller beside it
+    ("Neu · Gewerblich", "Neuf | Pro"): the condition, and the kind of seller as a note."""
+    parts = [part for part in re.split(r"\s*[|·]\s*", text) if part]
+    if not parts:
+        return
+    card["condition"] = parts[0]
+    card["notes"] += parts[1:]
+
+
+def _read_lines(card, rows, site, words):
+    """The text lines of a card (each a list of its spans' texts), told apart by the words of the
+    site's language."""
+    for texts in rows:
+        joined = " ".join(texts)
+        if (match := words.match("bids", joined)):
+            card["bid_count"] = lang.count(match.group(1))
+            card["is_auction"] = True
+        elif words.match("buy_now", joined):
+            card["has_buy_it_now"] = True
+        elif words.match("best_offer", joined):
+            card["accepts_offers"] = True
+        elif words.match("coupon_price", joined) and len(texts) > 1 and _priced(texts[0], site.currency):
+            card["coupon_price"] = money(texts[0], site.currency)
+        elif (match := words.match("located", joined)):
+            card["location"] = match.group(1)
+        elif words.match("free_returns", joined):
+            card["has_free_returns"] = True
+        elif (match := words.match("sold", joined)):
+            card["sold_count"] = lang.count(next(group for group in match.groups() if group))
+        elif (match := words.match("watchers", joined)):
+            card["watchers"] = lang.count(next(group for group in match.groups() if group))
+        elif (match := words.match("listed", joined)):
+            card["listed_ago"] = match.group(1)
+        elif words.match("delivery", joined):
+            if card["shipping"] is None:
+                card["shipping"] = _shipping(joined, site, words)
+            else:
+                card["notes"].append(joined)
+        elif words.match("promotion", joined):
+            card["promotions"].append(joined)
+        elif words.match("scarce", joined):
+            card["labels"].append(joined)
+        else:
+            card["notes"].append(joined)
+    if card["price"] is not None and not card["is_auction"]:
+        # a fixed-price card prints "Buy It Now" or, when the seller takes offers, "or Best Offer" in
+        # its place: both are bought at the price shown (the Buy It Now filter counts both)
+        card["has_buy_it_now"] = True
+
+
+def _price_range(texts, currency):
+    """The price texts of a card ("$7.99", or "$7.99" "to" "$12.99", or one "EUR 7,99 bis EUR
+    12,99") -> {amount, currency, max_amount}; None without a price."""
+    found = [m for text in texts for m in _all_priced(text, currency)]
+    if not found:
+        found = [m for m in (money(text, currency) for text in texts) if m]
+    if not found:
+        return None
+    price = dict(found[0])
+    price["max_amount"] = found[-1]["amount"] if len(found) > 1 else None
+    return price
+
+
+def _timer(card, row):
+    """An auction's clock ("6d 20h left", "(Sun, 10:12 AM)") -> time_left, ends; True when the row has one."""
+    timer = row.select_one(".s-card__time")
+    if timer is None:
+        return False
+    card["time_left"] = _text(timer.select_one(".s-card__time-left"))
+    ends = _text(timer.select_one(".s-card__time-end"))
+    card["ends"] = ends.strip("()") if ends else None
+    card["is_auction"] = True
+    return True
+
+
+def _row_texts(row):
+    """The texts of a row's own spans, the auction clock and the "·" between them left out."""
+    texts = []
+    for span in row.find_all("span", recursive=False):
+        if "s-card__time" in (span.get("class") or []):
+            continue
+        text = clean(span.get_text(" ", strip=True))
+        if text and text != "·":
+            texts.append(text)
+    return texts
+
+
+def _card(li, position, site=refs.SITES[refs.DEFAULT_COUNTRY]):
+    """A result card of the layout eBay has served since 2026 (`li.s-card`)."""
+    words = lang.words(site.language)
     link = None
     for a in li.select("a.s-card__link"):
-        link = _item_link(a.get("href"))
+        link = _item_link(a.get("href"), site)
         if link:
             break
     if not link:
@@ -165,32 +319,29 @@ def _card(li, position):
         if image_link and "ebayimg.com" not in image_link:
             image_link = None
 
-    condition = subtitle = None
-    attributes = []
+    card = _new_card(item_id, title, link, image_link, position)
+    subtitle_rows = []
     for row in li.select(".s-card__subtitle-row .s-card__subtitle"):
         spans = [clean(s.get_text(" ", strip=True)) for s in row.find_all("span", recursive=False)]
         spans = [s for s in spans if s]
-        if not spans:
-            continue
+        if spans:
+            subtitle_rows.append(spans)
+    for n, spans in enumerate(subtitle_rows):
         if any(s.endswith("·") for s in spans):
-            attributes += [s.rstrip("·").strip() for s in spans]
+            card["attributes"] += [s.rstrip("·").strip() for s in spans]
+        elif site.language != "en":
+            # the last line is the condition, with the kind of seller beside it ("Neuf |" "Pro")
+            if n == len(subtitle_rows) - 1:
+                _condition_line(card, " ".join(spans))
+            elif card["subtitle"] is None:
+                card["subtitle"] = " ".join(spans)
         elif len(spans) == 1 and spans[0].lower() in _CONDITIONS:
-            condition = spans[0]
-        elif condition is None and len(spans) == 1 and spans[0].lower().endswith("refurbished"):
-            condition = spans[0]
+            card["condition"] = spans[0]
+        elif card["condition"] is None and len(spans) == 1 and spans[0].lower().endswith("refurbished"):
+            card["condition"] = spans[0]
         else:
-            subtitle = " ".join(spans) if subtitle is None else subtitle
+            card["subtitle"] = " ".join(spans) if card["subtitle"] is None else card["subtitle"]
 
-    card = {
-        "item_id": item_id, "title": title, "link": link, "image": image_link, "position": position,
-        "condition": condition, "subtitle": subtitle, "attributes": attributes,
-        "price": None, "original_price": None, "coupon_price": None,
-        "is_auction": False, "has_buy_it_now": False, "accepts_offers": False,
-        "bid_count": None, "time_left": None, "ends": None,
-        "shipping": None, "location": None, "has_free_returns": False,
-        "sold_count": None, "watchers": None, "listed_ago": None,
-        "seller": None, "product": None, "labels": [], "promotions": [], "notes": [],
-    }
     for signal in li.select(".s-card__caption .signal"):
         label = _text(signal)
         if label:
@@ -199,12 +350,11 @@ def _card(li, position):
         text = _text(badge.select_one(".su-styled-text")) or _text(badge)
         if not text:
             continue
-        match = _SELLER_RE.match(text)
-        if match and "sellerOrStoreInfo" in " ".join(badge.get("class") or []):
+        found = _seller_line(text, words)
+        if found and found[0] and "sellerOrStoreInfo" in " ".join(badge.get("class") or []):
             # the other seller layout: one badge with the name, the feedback and a "Top Rated Plus" icon
             icon = badge.select_one(".su-icon")
-            card["seller"] = {"username": match.group(1), "feedback_percent": first_float(match.group(2)),
-                              "feedback_count": scaled_number(match.group(3)),
+            card["seller"] = {"username": found[0], "feedback_percent": found[1], "feedback_count": found[2],
                               "is_top_rated": bool(icon is not None and "top rated" in (icon.get("aria-label") or "").lower()),
                               "store_link": None}
         else:
@@ -212,16 +362,16 @@ def _card(li, position):
 
     rating = li.select_one(".s-card__reviews")
     if rating is not None:
-        stars = first_float(_text(rating.select_one(".x-star-rating .clipped")))
+        stars = lang.number(_text(rating.select_one(".x-star-rating .clipped")))
         count_node = rating.select_one(".s-card__reviews-count")
-        count = first_int(_own_text(count_node.find("span")) if count_node and count_node.find("span") else None)
+        count = lang.count(_own_text(count_node.find("span")) if count_node and count_node.find("span") else None)
         href = (rating.find("a") or {}).get("href") if rating.find("a") else None
         product_id = None
         match = re.search(r"/p/(\d+)", href or "")
         if match:
             product_id = match.group(1)
-        card["product"] = {"product_id": product_id, "link": refs.product_link(product_id) if product_id else None,
-                           "rating": stars, "ratings_count": count}
+        card["product"] = {"product_id": product_id, "link": refs.product_link(product_id, site.country) if product_id else None,
+                           "rating": float(stars) if stars is not None else None, "ratings_count": count}
 
     store = li.select_one("a.s-card__seller-logo")
     rows = []
@@ -229,79 +379,103 @@ def _card(li, position):
         if row.select_one(".s-card__program-badge, .s-card__seller-logo, .s-card__reviews"):
             continue
         prices = [_text(p) for p in row.select(".s-card__price")]
-        prices = [p for p in prices if p and p.lower() != "to"]
+        prices = [p for p in prices if p]
         if prices:
-            low = money(prices[0])
-            if low:
-                card["price"] = dict(low)
-                if len(prices) > 1 and money(prices[-1]):
-                    card["price"]["max_amount"] = money(prices[-1])["amount"]
-                else:
-                    card["price"]["max_amount"] = None
+            price = _price_range(prices, site.currency)
+            if price:
+                card["price"] = price
             struck = row.select_one(".strikethrough")
             if struck is not None:
-                card["original_price"] = money(_text(struck))
+                card["original_price"] = money(_text(struck), site.currency)
             continue
-        timer = row.select_one(".s-card__time")
-        if timer is not None:
-            card["time_left"] = _text(timer.select_one(".s-card__time-left"))
-            ends = _text(timer.select_one(".s-card__time-end"))
-            card["ends"] = ends.strip("()") if ends else None
-            card["is_auction"] = True
-        texts = []
-        for span in row.find_all("span", recursive=False):
-            if "s-card__time" in (span.get("class") or []):
-                continue
-            text = clean(span.get_text(" ", strip=True))
-            if text and text != "·":
-                texts.append(text)
+        _timer(card, row)
+        texts = _row_texts(row)
         if texts:
             rows.append(texts)
 
-    seller, seller_row = _card_seller(rows)
+    seller, seller_row = _card_seller(rows, words)
     if seller:
         card["seller"] = seller
     if card["seller"] is not None and store is not None and store.get("href"):
         card["seller"]["store_link"] = store.get("href").replace("http://", "https://")
-    for texts in rows:
-        if texts is seller_row:
+    _read_lines(card, [texts for texts in rows if texts is not seller_row], site, words)
+    return card
+
+
+def _item_card(li, position, site):
+    """A result card of the layout www.ebay.co.uk and www.ebay.de served on 2026-12-09
+    (`li.su-item-card`): the same facts as `li.s-card`, in other elements."""
+    words = lang.words(site.language)
+    anchor = li.select_one("a.su-item-card__title") or li.select_one(".su-image a[href]")
+    link = _item_link(anchor.get("href"), site) if anchor is not None else None
+    if not link:
+        return None
+    item_id = link.rsplit("/", 1)[1]
+    if item_id == _PLACEHOLDER_ITEM:
+        return None
+    title_node = li.select_one(".su-item-card__title")
+    image = li.select_one(".su-image img")
+    image_link = (image.get("data-defer-load") or image.get("src")) if image is not None else None
+    if image_link and "ebayimg.com" not in image_link:
+        image_link = None
+    card = _new_card(item_id, _text(title_node), link, image_link, position)
+
+    subtitles = [t for t in (_text(node) for node in li.select(".su-item-card__subtitle")) if t]
+    if subtitles:              # the seller's own subtitle line, when there is one, stands above the condition
+        _condition_line(card, subtitles[-1])
+        card["subtitle"] = subtitles[0] if len(subtitles) > 1 else None
+    for signal in li.select(".su-card-container__header .signal"):
+        label = _text(signal)
+        if label:
+            card["labels"].append(label.title() if label.isupper() else label)
+
+    card["price"] = _price_range([_text(li.select_one(".su-item-card__price-container .su-item-card__price")) or ""],
+                                 site.currency)
+    for accessory in li.select(".su-item-card__price-accessory"):
+        text = _text(accessory) or ""
+        if _is_amount(text, site.currency) and card["original_price"] is None:     # the price it had: a bare amount
+            card["original_price"] = money(text, site.currency)                    # ("(£29.99/Unit)" is the unit price)
+
+    rows = []
+    primary = li.select_one(".su-card-container__attributes__primary")
+    for node in (primary.find_all(recursive=False) if primary is not None else []):
+        classes = node.get("class") or []
+        if "su-star-rating" in classes:
+            stars = lang.number((node.select_one(".star-rating") or {}).get("aria-label"))
+            match = re.search(r"/p/(\d+)", node.get("href") or "")
+            product_id = match.group(1) if match else None
+            card["product"] = {"product_id": product_id,
+                               "link": refs.product_link(product_id, site.country) if product_id else None,
+                               "rating": float(stars) if stars is not None else None,
+                               "ratings_count": lang.count(_text(node.select_one(".su-star-rating__review-count")))}
             continue
-        joined = " ".join(texts)
-        low = joined.lower()
-        if re.match(r"^\d[\d,]* bids?$", low):
-            card["bid_count"] = first_int(joined)
-            card["is_auction"] = True
-        elif low == "buy it now":
-            card["has_buy_it_now"] = True
-        elif low == "or best offer":
-            card["accepts_offers"] = True
-        elif low.endswith("with coupon") and "$" in texts[0] and len(texts) > 1:
-            card["coupon_price"] = money(texts[0])
-        elif low.startswith("located in "):
-            card["location"] = joined[len("Located in "):]
-        elif low == "free returns":
-            card["has_free_returns"] = True
-        elif re.match(r"^[\d,]+\+? sold$", low):
-            card["sold_count"] = first_int(joined.replace(",", ""))
-        elif re.match(r"^[\d,]+\+? watchers?$", low):
-            card["watchers"] = first_int(joined.replace(",", ""))
-        elif low.startswith("listed ") and low.endswith(" ago"):
-            card["listed_ago"] = joined[len("Listed "):-len(" ago")]
-        elif "delivery" in low or "shipping" in low:
-            if card["shipping"] is None:
-                card["shipping"] = _shipping(joined)
-            else:
-                card["notes"].append(joined)
-        elif "coupon" in low or low.startswith("save ") or "% off" in low:
-            card["promotions"].append(joined)
-        elif low in ("last one", "almost gone", "benefits charity") or low.startswith("only "):
-            card["labels"].append(joined)
+        if "su-item-card__price" in classes:
+            # the second price of an auction that can also be bought now; the line after it says so
+            rows.append([_text(node)])
+            continue
+        row = node.select_one(".s-card__attribute-row")
+        if row is not None:            # an auction's bids and clock
+            _timer(card, row)
+            texts = _row_texts(row)
+        elif node.name == "div":       # one line in two spans: "£22.49" "with coupon", "+£2.99" "next day delivery"
+            texts = [t for t in (_text(span) for span in node.find_all("span", recursive=False)) if t]
         else:
-            card["notes"].append(joined)
-    if card["price"] is not None and not card["is_auction"]:
-        # a fixed-price card prints "Buy It Now" or, when the seller takes offers, "or Best Offer" in
-        # its place: both are bought at the price shown (the Buy It Now filter counts both)
-        card["has_buy_it_now"] = True
+            texts = [_text(node)] if _text(node) else []
+        if texts:
+            rows.append(texts)
+
+    is_top_rated = li.select_one(".su-card-container__attributes__secondary .su-icon--top-rated-plus") is not None
+    for badge in li.select(".su-card-container__attributes__secondary .su-program-badge"):
+        text = _text(badge.select_one(".su-styled-text")) or _text(badge)
+        if not text:
+            continue
+        found = _seller_line(text, words)
+        if found and found[0]:
+            card["seller"] = {"username": found[0], "feedback_percent": found[1], "feedback_count": found[2],
+                              "is_top_rated": is_top_rated, "store_link": None}
+        else:
+            card["labels"].append(text)
+    _read_lines(card, rows, site, words)
     return card
 
 
@@ -328,7 +502,7 @@ def _filters(soup, base_query):
             label = _own_text(container) or _text(container)
             if not label:
                 continue
-            count = scaled_number((_text(a.select_one(".su-selection-group__label__count")) or "").strip("()"))
+            count = lang.count((_text(a.select_one(".su-selection-group__label__count")) or "").strip("()"))
             query = _query(a.get("href"))
             if base_query is None:
                 # nothing to compare with: an aspect's links carry a param of the group's own name
@@ -356,34 +530,41 @@ def _categories(soup):
     return out
 
 
-def parse_search(html, page=1, per_page=60):
+def parse_search(html, page=1, per_page=60, country=None):
     """A search page -> {is_total_estimated, items, categories, filters,
     related_searches, pagination}; the total is in the pagination block
     (rounded by the site when is_total_estimated). A search without results,
-    and a page past the end, give no items."""
+    and a page past the end, give no items. `country` names the site the page
+    is from (its language, its currency, its links)."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     soup = _soup(html)
     heading = soup.select_one(".srp-controls__count-heading")
     total = None
     estimated = False
     if heading is not None:
         text = _text(heading) or ""
-        match = re.match(r"^([\d,]+)\s*(\+)?\s*results?", text)
+        # "57,000+ results for ...", "3.300 + Ergebnisse für ...", "256 résultats pour ...",
+        # "Più di 25.000 risultati per ...": the count leads, after at most the words for "more than"
+        match = re.match(r"^([^\d]{0,14}?)(\d[\d.,\u00a0\u202f ]*?)\s*(\+)?\s*[^\W\d]", text)
         if match:
-            total = int(match.group(1).replace(",", ""))
-            estimated = bool(match.group(2))
+            total = lang.count(match.group(2))
+            estimated = bool(match.group(3) or match.group(1).strip())
     items = []
     rewritten = False
-    for node in soup.select("#srp-river-results .srp-river-answer--REWRITE_START, #srp-river-results li.s-card"):
-        if "s-card" not in (node.get("class") or []):
+    for node in soup.select("#srp-river-results .srp-river-answer--REWRITE_START, #srp-river-results li.s-card, "
+                            "#srp-river-results li.su-item-card"):
+        classes = node.get("class") or []
+        if "s-card" not in classes and "su-item-card" not in classes:
             # the notice block has two uses: "Results matching fewer words" / "No exact matches found"
             # (what follows is not this search's results) and "We've streamlined your search
             # results" on a price sort (what follows is)
-            if _NOT_RESULTS_RE.search(_text(node) or ""):
+            if words.match("not_results", _text(node) or ""):
                 rewritten = True
             continue
         if rewritten:
             continue
-        card = _card(node, len(items) + 1)
+        card = (_card if "s-card" in classes else _item_card)(node, len(items) + 1, site)
         if card:
             items.append(card)
     canonical = soup.select_one(".pagination__items a[aria-current=page]")
@@ -430,9 +611,14 @@ def parse_suggestions(payload):
 
 # ---- categories ----------------------------------------------------------------------------------
 
-def parse_categories(html):
+def parse_categories(html, country=None):
     """The "all categories" page -> [{category_id, name, link, parent, children}]:
-    the top categories (the page's headings) with the categories under each."""
+    the top categories (the page's headings) with the categories under each.
+    A category's id is read from its link (/b/<slug>/<id>/bn_<n>, or
+    ...?_sacat=<id> on the sites that link to a search). www.ebay.co.uk links
+    its categories by browse node alone (/b/bn_<n>): there the names and
+    links are returned with a null id (a search answer's `categories` carry
+    the ids)."""
     soup = _soup(html)
     tops = []
     seen = set()
@@ -441,42 +627,60 @@ def parse_categories(html):
         container = heading.find_parent(["section", "div"])
         if not name or container is None:
             continue
-        top_link = heading.find("a") or container.find("a", href=re.compile(r"/b/"))
+        top_link = heading.find("a") or heading.find_parent("a") or container.find("a", href=_CATEGORY_LINK_RE)
         children = []
-        for a in container.select('a[href*="/b/"]'):
-            child = _text(a)
-            link = (a.get("href") or "").split("?")[0]
-            cid = refs.category_link_id(link)
-            if not child or not cid or (cid, child) in seen or child == name:
+        for a in container.select("a[href]"):
+            href = a.get("href") or ""
+            if not _CATEGORY_LINK_RE.search(href):
                 continue
-            seen.add((cid, child))
+            child = clean(a.get("title")) or _own_text(a) or _text(a)
+            cid = refs.category_link_id(href)
+            link = href if "_sacat=" in href else href.split("?")[0]
+            key = (cid or link, child)
+            if not child or key in seen or child == name:
+                continue
+            seen.add(key)
             children.append({"category_id": cid, "name": child, "link": link})
         if not children:
             continue
-        top_href = (top_link.get("href") or "").split("?")[0] if top_link is not None else None
+        top_href = (top_link.get("href") or "") if top_link is not None else None
+        if top_href and "_sacat=" not in top_href:
+            top_href = top_href.split("?")[0]
         tops.append({"category_id": refs.category_link_id(top_href), "name": name, "link": top_href, "children": children})
+    if any(child["category_id"] for top in tops for child in top["children"]):
+        # a page that carries ids: a link without one (a brand outlet, a campaign page) is no category
+        for top in tops:
+            top["children"] = [child for child in top["children"] if child["category_id"]]
+        tops = [top for top in tops if top["children"]]
     return tops
+
+
+_CATEGORY_LINK_RE = re.compile(r"/b/|[?&]_sacat=\d")
 
 
 # ---- feedback ------------------------------------------------------------------------------------
 
-def _feedback_row(tr):
+_COUNT = r"\d[\d.,   ]*"
+_MEMBER_DATE_RE = re.compile(r"\d{1,2}-[^\W\d_]{3,5}\.?-\d{2,4}|[^\W\d_]{3,5}\.?-\d{1,2}-\d{2,4}|\d{1,2}\.\d{1,2}\.\d{2,4}")
+
+
+def _feedback_row(tr, site, words):
     rating = tr.select_one(".card__rating svg")
     comment = tr.select_one(".card__comment span")
     item_text = _text(tr.select_one(".card__item")) or ""
     item_id = None
-    match = re.search(r"\(#\s*(\d{9,14})\s*\)", item_text)
+    match = _ITEM_NUMBER_RE.search(item_text)             # "(#156831672234)", "(n°188816593028)", "(N° 96...)"
     if match:
         item_id = match.group(1)
-    item_title = clean(re.sub(r"\(#\s*\d{9,14}\s*\)\s*$", "", item_text)) if item_text else None
+    item_title = clean(item_text[:match.start()] if match else item_text) if item_text else None
     # "Buyer: 4***6" in one span; a seller's name is a link after the "Seller: " span, its score a link too
     who = " ".join(filter(None, (_text(tr.select_one(".card__from span")), _text(tr.select_one(".card__from > a")))))
     role = None
     username = who
-    match = re.match(r"^(Buyer|Seller):\s*(.+)$", who)
-    if match:
-        role, username = match.group(1).lower(), match.group(2)
-    score = first_int(_text(tr.select_one(".card__from .no-wrap span, .card__from .no-wrap a")))
+    label, colon, name = who.partition(":")
+    if colon and label.strip().lower() in words.table("roles"):
+        role, username = words.table("roles")[label.strip().lower()], name.strip()
+    score = lang.count(_text(tr.select_one(".card__from .no-wrap span, .card__from .no-wrap a")))
     cells = tr.find_all("td", recursive=False)
     when = _text(cells[-1].find("span")) if cells else None
     side = [t for t in (_text(d) for d in (cells[1].find_all("div", recursive=False) if len(cells) > 1 else [])) if t]
@@ -486,11 +690,12 @@ def _feedback_row(tr):
         "feedback_id": tr.get("data-feedback-id"),
         "rating": (rating.get("data-test-type") or "").lower() or None if rating is not None else None,
         "comment": comment_text,
-        "is_automated": "eBay automated feedback" in side,
-        "is_verified_purchase": "Verified purchase" in side,
+        "is_automated": any(words.match("automated_row", text) for text in side),
+        "is_verified_purchase": any(words.match("verified_row", text) for text in side),
         "when": when,
-        "item": {"item_id": item_id, "title": item_title, "link": refs.item_link(item_id) if item_id else None,
-                 "price": money(_text(tr.select_one(".card__price")))},
+        "item": {"item_id": item_id, "title": item_title,
+                 "link": refs.item_link(item_id, site.country) if item_id else None,
+                 "price": money(_text(tr.select_one(".card__price")), site.currency)},
         "from": {"role": role, "username": username or None, "feedback_score": score},
         "image": image.get("src") if image is not None else None,
         "reply": None,
@@ -505,71 +710,94 @@ def _feedback_reply(tr):
     return {"from": who, "when": when, "comment": _text(tr.select_one(".reply__comment span")) or _text(tr.select_one(".reply__comment"))}
 
 
-def parse_feedback(html, username, page=1, per_page=25):
+def _member_line(details):
+    """The profile's "Member since: Mar-03-04 in United States" line -> (ISO date, country). Other
+    sites write it "Member since: 04-Mar-04 in United States", "Membre depuis le 24-Aug-11. Pays :
+    Royaume-Uni", "Utente dal 04-Mar-04. Paese: Stati Uniti": the date, then the country after a
+    label with a colon or after one short word."""
+    for node in details.find_all(string=_MEMBER_DATE_RE):
+        text = clean(str(node))
+        match = _MEMBER_DATE_RE.search(text)
+        rest = text[match.end():].strip(" .")
+        if ":" in rest:
+            rest = rest.split(":", 1)[1]
+        else:
+            rest = re.sub(r"^[^\W\d_]{1,3}\s+", "", rest)
+        return lang.date(match.group(0)), clean(rest) or None
+    return None, None
+
+
+def parse_feedback(html, username, page=1, per_page=25, country=None):
     """A feedback profile page -> the member's profile block, the feedback
-    counts, the detailed seller ratings and this page's feedback rows."""
+    counts, the detailed seller ratings and this page's feedback rows. The
+    page's blocks are found by their classes and their order, the same on
+    every site; `country` names the site the page is from."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     soup = _soup(html)
     details = soup.select_one("section.userDetails")
-    score = positive = member_since = country = None
+    score = positive = member_since = member_country = None
     store = None
+    is_top_rated = False
     if details is not None:
         node = details.select_one('[aria-label^="Feedback score is"]')
         score = first_int(_text(node))
+        if score is None:          # the label is in the site's language: the score stands in brackets after the name
+            match = re.search(rf"\(\s*({_COUNT}?)\s*\)", _text(details.select_one(".userTopLine")) or _text(details) or "")
+            score = lang.count(match.group(1)) if match else None
         text = _text(details) or ""
-        match = re.search(r"Positive Feedback \(last 12 months\):\s*([\d.]+)%", text)
-        positive = first_float(match.group(1)) if match else None
-        match = re.search(r"Member since:\s*([A-Za-z]{3}-\d{2}-\d{2})(?:\s+in\s+([A-Za-z .'\-]+?))?(?=\s*(?:Top-rated|$|\s{2}|Member|Icon))", text)
-        if match:
-            member_since = iso_date(_short_date(match.group(1)))
-            country = clean(match.group(2))
+        match = re.search(r"([\d.,]+)\s?%", _text(details.select_one(".positiveFeedbackText")) or "")
+        if match is None:
+            match = re.search(r"Positive Feedback \(last 12 months\):\s*([\d.]+)%", text)
+        positive = float(lang.number(match.group(1))) if match else None
+        member_since, member_country = _member_line(details)
         a = details.select_one('a[href*="stores.ebay."], a[href*="/str/"]')
         store = a.get("href").replace("http://", "https://") if a is not None else None
-    is_top_rated = bool(details is not None and "Top-rated seller" in (_text(details) or ""))
+        # "Top-rated seller: One of eBay's most reputable sellers...": the block is there, empty, for the others
+        is_top_rated = bool(_text(details.select_one(".topRatedCriteria"))) or "Top-rated seller" in text
 
     ratings = {}
     table = soup.select_one("section.overall-rating-summary table")
     if table is not None:
         periods = ["last_month", "last_6_months", "last_12_months"]
-        for tr in table.select("tbody tr"):
-            kind = (_text(tr.find("th")) or "").lower()
-            cells = [first_int(_text(td)) for td in tr.find_all("td")]
-            if kind in ("positive", "neutral", "negative"):
-                ratings[kind] = {period: (cells[i] if i < len(cells) else None) for i, period in enumerate(periods)}
+        kinds = ("positive", "neutral", "negative")          # the rows' own order on every site
+        for kind, tr in zip(kinds, table.select("tbody tr")):
+            cells = [lang.count(_text(td)) for td in tr.find_all("td")]
+            ratings[kind] = {period: (cells[i] if i < len(cells) else None) for i, period in enumerate(periods)}
     detailed = []
     for li in soup.select("table.dsrTable li"):
         name = _text(li.find("span"))
         stars = li.select_one(".stars")
         rating = first_float((stars.get("aria-label") or "").split("/")[0]) if stars is not None else None
-        count = first_int((_text(li.select_one(".number")) or "").strip("()").replace(",", ""))
+        match = re.match(rf"\(?\s*({_COUNT})", _text(li.select_one(".number")) or "")
         if name:
-            detailed.append({"name": name, "rating": rating, "ratings_count": count})
+            detailed.append({"name": name, "rating": rating, "ratings_count": lang.count(match.group(1)) if match else None})
 
-    total = None
+    total = revised = automated = None
     node = soup.select_one(".totalFeedback")
     if node is not None:
-        match = re.search(r"([\d,]+)\s+Feedback", _text(node) or "")
-        total = int(match.group(1).replace(",", "")) if match else None
-    revised = automated = None
-    if node is not None:
-        match = re.search(r"Revised feedback:\s*([\d,]+)", _text(node) or "")
-        revised = int(match.group(1).replace(",", "")) if match else None
-    match = re.search(r"automated feedback:\s*([\d,]+)", _text(soup.select_one(".autoFeedbackBubbleHelp")) or "")
-    if match:
-        automated = int(match.group(1).replace(",", ""))
+        text = _text(node) or ""
+        match = re.match(rf"\D{{0,20}}?({_COUNT})", text)          # "49,104 Feedback received (viewing 1-25)"
+        total = lang.count(match.group(1)) if match else None
+        match = re.search(rf":\s*({_COUNT})", text)                 # "Revised feedback: 25"
+        revised = lang.count(match.group(1)) if match else None
+    match = re.search(rf":\s*({_COUNT})", _text(soup.select_one(".autoFeedbackBubbleHelp")) or "")
+    if match:                                                       # "eBay automated feedback: 11974"
+        automated = lang.count(match.group(1))
     rows = []
     for tr in soup.select("tr[data-feedback-id], tr.reply"):
         if tr.get("data-feedback-id"):
-            rows.append(_feedback_row(tr))
+            rows.append(_feedback_row(tr, site, words))
         elif rows and rows[-1]["reply"] is None:
             rows[-1]["reply"] = _feedback_reply(tr)
     total_pages = -(-total // per_page) if total is not None else None
     return {
         "username": username,
-        "link": refs.feedback_link(username),
+        "link": refs.feedback_link(username, site.country),
         "feedback_score": score,
         "positive_feedback_percent": positive,
         "member_since": member_since,
-        "country": country,
+        "country": member_country,
         "is_top_rated": is_top_rated,
         "store_link": store,
         "ratings": {kind: ratings.get(kind) for kind in ("positive", "neutral", "negative")} if ratings else None,
@@ -583,34 +811,37 @@ def parse_feedback(html, username, page=1, per_page=25):
     }
 
 
-def _short_date(value):
-    """"Mar-03-04" (the feedback page's member date) -> "Mar 03, 2004"."""
-    match = re.match(r"^([A-Za-z]{3})-(\d{2})-(\d{2})$", value or "")
-    if not match:
-        return value
-    year = int(match.group(3))
-    year += 2000 if year < 95 else 1900     # eBay opened in 1995
-    return f"{match.group(1)} {match.group(2)}, {year}"
-
-
 # ---- product reviews -----------------------------------------------------------------------------
 
-def _review_attributes(pairs):
+def _review_attributes(pairs, words=lang.WORDS["en"]):
+    """The (name, value) lines under a review -> its three facts. A name is the page's label in
+    the site's language ("Verified purchase", "Achat vérifié") or already one of our keys."""
+    names = words.table("review_attributes")
     out = {"is_verified_purchase": None, "condition": None, "sold_by": None}
     for name, value in pairs:
         name = (name or "").strip(" :•").lower()
+        key = names.get(name, name)
         value = clean(value)
-        if name == "verified purchase":
-            out["is_verified_purchase"] = (value or "").lower() == "yes"
-        elif name == "condition":
+        if key == "verified":
+            out["is_verified_purchase"] = bool(words.match("yes", value or ""))
+        elif key == "condition":
             out["condition"] = value
-        elif name == "sold by":
+        elif key == "sold_by":
             out["sold_by"] = value
     return out
 
 
-def parse_product_reviews(html, product_id, page=1):
-    """A product's reviews page -> the rating summary and this page's reviews."""
+def _date(value):
+    """A full date in any notation the sites print -> "YYYY-MM-DD"."""
+    return iso_date(value) or lang.date(value if isinstance(value, str) else None)
+
+
+def parse_product_reviews(html, product_id, page=1, country=None):
+    """A product's reviews page -> the rating summary and this page's reviews.
+    Reviews are each site's own: a product reviewed on www.ebay.com can have
+    none on www.ebay.it."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     soup = _soup(html)
     title = _text(soup.select_one("h1, .product-header h2")) or None
     rating = ratings_count = None
@@ -618,24 +849,26 @@ def parse_product_reviews(html, product_id, page=1):
     if summary is not None:
         rating = first_float(_text(summary))
     for node in soup.select(".ebay-reviews-count, .reviews-total, .ebay-review-total"):
-        ratings_count = ratings_count or first_int((_text(node) or "").replace(",", ""))
+        ratings_count = ratings_count or lang.count(_text(node))
     text = _text(soup.select_one(".reviews-right, .ebay-content-wrapper, body")) or ""
     if ratings_count is None:
-        match = re.search(r"([\d,]+)\s+product ratings?", text)
-        ratings_count = int(match.group(1).replace(",", "")) if match else None
+        match = words.search("ratings_count", text)
+        ratings_count = lang.count(match.group(1)) if match else None
     if rating is None:
-        match = re.search(r"([\d.]+)\s+out of 5 stars", text)
-        rating = first_float(match.group(1)) if match else None
+        match = words.search("stars", text)
+        rating = float(lang.number(match.group(1))) if match else None
+    if not ratings_count and not rating:
+        rating = None                     # a product without ratings prints "0 out of 5 stars"
     histogram = []
     for li in soup.select(".reviews-histogram .ebay-review-item"):
         stars = first_int(_own_text(li.select_one(".ebay-review-item-stars")))
-        count = first_int((_text(li.select_one(".ebay-review-item-c")) or "").replace(",", ""))
+        count = lang.count(_text(li.select_one(".ebay-review-item-c")))
         if stars:
             histogram.append({"stars": stars, "count": count})
-    reviews_total = None
-    match = re.search(r"([\d,]+)\s+Reviews?\b", text)
-    if match:
-        reviews_total = int(match.group(1).replace(",", ""))
+    reviews_total = lang.count(_text(soup.select_one(".p-rvw-count")))      # the "12 Reviews" heading
+    if reviews_total is None:
+        match = words.search("reviews_count", text)
+        reviews_total = lang.count(match.group(1)) if match else None
     reviews = []
     for node in soup.select(".ebay-review-section"):
         stars = node.select_one('[itemprop="ratingValue"]')
@@ -650,9 +883,10 @@ def parse_product_reviews(html, product_id, page=1):
             "title": _text(node.select_one(".review-item-title")),
             "text": clean(html_to_text(body.decode_contents())) if body is not None else None,
             "rating": first_float(stars.get("content")) if stars is not None else None,
-            "date": iso_date(date.get("content") or _text(date)) if date is not None else None,
-            "author": {"username": _text(author), "link": refs.user_link(_text(author)) if _text(author) else None},
-            **_review_attributes(pairs),
+            "date": (_date(date.get("content")) or _date(_text(date))) if date is not None else None,
+            "author": {"username": _text(author),
+                       "link": refs.user_link(_text(author), site.country) if _text(author) else None},
+            **_review_attributes(pairs, words),
             "helpful_votes": up or 0,
             "unhelpful_votes": down or 0,
             "label": label.capitalize() if label else None,
@@ -667,7 +901,7 @@ def parse_product_reviews(html, product_id, page=1):
     return {
         "product_id": product_id,
         "title": title,
-        "link": refs.product_link(product_id),
+        "link": refs.product_link(product_id, site.country),
         "rating": rating,
         "ratings_count": ratings_count,
         "rating_histogram": histogram,
@@ -680,19 +914,15 @@ def parse_product_reviews(html, product_id, page=1):
 
 # ---- sellers -------------------------------------------------------------------------------------
 
-def _seller_stat(card, word):
-    """The bold number in front of `word` on the seller card ("167K items sold")."""
-    for div in card.select(".str-seller-card__store-stats-content > div"):
-        text = _text(div) or ""
-        if word in text:
-            return text
-    return None
-
-
-def parse_seller(html, link):
+def parse_seller(html, link, country=None):
     """A store's About page, or a user's profile page (a seller without a
     store) -> one seller record. Both pages share the seller card and the
-    About block; only a user page prints its feedback counts."""
+    About block; only a user page prints its feedback counts. The card's
+    numbers and the About rows are read by their order, the same on every
+    site: positive feedback (the one with a %), items sold, followers;
+    location, member since (the date), seller."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     soup = _soup(html)
     card = soup.select_one(".str-seller-card")
     canonical = soup.select_one('link[rel="canonical"]')
@@ -701,26 +931,37 @@ def parse_seller(html, link):
     name = _text(card.select_one("h1")) if card is not None else None
     logo = card.select_one("img.str-header__logo--img") if card is not None else None
     banner = soup.select_one(".str-header__banner img")
-    feedback_text = _seller_stat(card, "positive feedback") if card is not None else None
-    sold_text = _seller_stat(card, "items sold") if card is not None else None
-    followers_text = _seller_stat(card, "followers") if card is not None else None
+    feedback_text = None
+    counts = []
+    for div in (card.select(".str-seller-card__store-stats-content > div") if card is not None else []):
+        text = _text(div) or ""
+        if "%" in text and feedback_text is None:
+            feedback_text = text
+        elif re.search(r"\d", text):
+            counts.append(lang.count(_text(div.select_one(".BOLD")) or text))
     feedback_count = None
     if feedback_text:
-        match = re.search(r"\(([\d.,]+[KMB]?)\)", feedback_text)
-        feedback_count = scaled_number(match.group(1)) if match else None
+        match = re.search(r"\(([^()]*\d[^()]*)\)", feedback_text)
+        feedback_count = lang.count(match.group(1)) if match else None
 
     about = soup.select_one(".str-about-description")
     description = None
-    info = {}
+    location = member_since = seller_name = None
     if about is not None:
         body = about.select_one(".str-about-description__description span")
         description = html_to_text(body.decode_contents()) if body is not None else None
         description = description.strip() if description and description.strip() else None
         for span in about.select(".str-about-description__seller-info > span"):
             parts = [_text(s) for s in span.find_all("span", recursive=False)]
-            if len(parts) >= 2 and parts[0]:
-                info[parts[0].rstrip(": ").lower()] = parts[1]
-    username = info.get("seller") or (None if has_store else name)
+            if len(parts) < 2 or not parts[1]:
+                continue
+            if _date(parts[1]):
+                member_since = member_since or _date(parts[1])
+            elif location is None:
+                location = parts[1]
+            else:
+                seller_name = parts[1]
+    username = seller_name or (None if has_store else name)
     if username is None and not has_store and page_link:
         username = page_link.rstrip("/").rsplit("/", 1)[-1]
     slug = page_link.split("/str/", 1)[1].split("/")[0] if has_store else None
@@ -729,16 +970,14 @@ def parse_seller(html, link):
     block = soup.select_one(".fdbk-overall-rating__details")
     if block is not None:
         ratings = {}
-        for element in block.select(".rating-element"):
-            spans = element.find_all("span")
-            kind = (_text(spans[0]) or "").lower() if spans else ""
-            if kind in ("positive", "neutral", "negative"):
-                ratings[kind] = first_int(_text(element.select_one(".INLINE_LINK")))
+        for kind, element in zip(("positive", "neutral", "negative"), block.select(".rating-element")):
+            ratings[kind] = lang.count(_text(element.select_one(".INLINE_LINK")))
     categories = []
     for a in soup.select(".str-categories__L1Category a.str-categories__single--option"):
         label = clean(a.get("aria-label")) or _text(a)
-        if label and label not in categories and label != "All categories":
+        if label and label not in categories and not words.match("all_categories", label):
             categories.append(label)
+    percent = lang.number(feedback_text) if feedback_text else None
     return {
         "username": username.lower() if username else None,
         "name": name,
@@ -748,16 +987,16 @@ def parse_seller(html, link):
         "logo": logo.get("src") if logo is not None else None,
         "banner": banner.get("src") if banner is not None else None,
         "description": description,
-        "location": info.get("location"),
-        "member_since": iso_date(info.get("member since")) if info.get("member since") else None,
+        "location": location,
+        "member_since": member_since,
         "is_top_rated": soup.select_one(".str-top-rated-seller") is not None,
-        "positive_feedback_percent": first_float(feedback_text) if feedback_text else None,
+        "positive_feedback_percent": float(percent) if percent is not None else None,
         "feedback_count": feedback_count,
-        "items_sold": scaled_number(sold_text) if sold_text else None,
-        "followers": scaled_number(followers_text) if followers_text else None,
+        "items_sold": counts[0] if counts else None,
+        "followers": counts[1] if len(counts) > 1 else None,
         "feedback_last_12_months": ratings,
         "store_categories": categories,
-        "feedback_link": refs.feedback_link(username.lower()) if username else None,
+        "feedback_link": refs.feedback_link(username.lower(), site.country) if username else None,
     }
 
 
@@ -802,7 +1041,7 @@ def _section_after(soup, title):
     return None
 
 
-def _product_card(card):
+def _product_card(card, site, words):
     link = (card.find("a") or {}).get("href") if card.find("a") else None
     item_id = _query(link).get("iid")
     if not item_id:
@@ -815,24 +1054,25 @@ def _product_card(card):
         title = _text(visible) or _text(title_node)
     image = card.find("img")
     logistics = [t for t in (_text(n) for n in card.select(".x-card_details-logistics")) if t]
-    shipping = next((t for t in logistics if "shipping" in t.lower() or "delivery" in t.lower()), None)
-    ship_cost = money(shipping) if shipping and re.search(r"\d", shipping) else None
+    shipping = next((t for t in logistics if words.match("delivery", t)), None)
+    is_free = bool(words.match("free", shipping)) if shipping else None
+    ship_cost = _priced(shipping, site.currency) if shipping and not is_free else None
     return {
         "item_id": item_id,
         "title": title,
-        "link": refs.item_link(item_id) if item_id else None,
+        "link": refs.item_link(item_id, site.country) if item_id else None,
         "image": image.get("src") if image is not None else None,
         "condition": _text(card.select_one(".x-card_details-condition")),
-        "price": money(_text(card.select_one(".x-card_details-price"))),
+        "price": money(_text(card.select_one(".x-card_details-price")), site.currency),
         "additional_price": _text(card.select_one(".x-card_details-additionalPrice")),
-        "shipping": {"amount": ship_cost["amount"] if ship_cost else (0 if shipping and "free" in shipping.lower() else None),
-                     "currency": (ship_cost or {}).get("currency") or ("USD" if shipping and "free" in shipping.lower() else None),
-                     "is_free": bool(shipping and "free" in shipping.lower()) if shipping else None, "text": shipping},
+        "shipping": {"amount": ship_cost["amount"] if ship_cost else (0 if is_free else None),
+                     "currency": (ship_cost or {}).get("currency") or (site.currency if is_free else None),
+                     "is_free": is_free, "text": shipping},
         "notes": [t for t in logistics if t != shipping],
     }
 
 
-def _page_review(node):
+def _page_review(node, site, words):
     stars = node.select_one(".x-review-section__star--rating .star-rating")
     author = node.select_one(".x-review-section__author a")
     pairs = []
@@ -845,17 +1085,21 @@ def _page_review(node):
         "title": _text(node.select_one(".x-review-section__title")),
         "text": clean(body.get_text(" ", strip=True)) if body is not None else None,
         "rating": first_float(stars.get("aria-label")) if stars is not None else None,
-        "date": iso_date(_text(node.select_one(".x-review-section__date"))),
-        "author": {"username": _text(author), "link": refs.user_link(_text(author)) if _text(author) else None},
-        **_review_attributes(pairs),
+        "date": _date(_text(node.select_one(".x-review-section__date"))),
+        "author": {"username": _text(author),
+                   "link": refs.user_link(_text(author), site.country) if _text(author) else None},
+        **_review_attributes(pairs, words),
         "label": _text(node.select_one(".signal")),
     }
 
 
-def parse_product(html, product_id):
+def parse_product(html, product_id, country=None):
     """A catalog product page (/p/<epid>) -> the product's identifiers and
     features, its rating, the offer the page features, the listings of the
-    product and the reviews the page shows."""
+    product and the reviews the page shows. `country` names the site the page
+    is from: the offers, the listings and the reviews are that site's own."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     soup = _soup(html)
     blocks = _ld_blocks(html)
     ld = {}
@@ -875,14 +1119,14 @@ def parse_product(html, product_id):
 
     summary = soup.select_one(".x-rating-details")
     rating = first_float(_text(summary.select_one(".ux-summary__start--rating"))) if summary is not None else None
-    ratings_count = first_int((_text(summary.select_one(".ux-summary__count")) or "").replace(",", "")) if summary is not None else None
+    ratings_count = lang.count(_text(summary.select_one(".ux-summary__count"))) if summary is not None else None
     if rating is None and isinstance(ld.get("aggregateRating"), dict):
         rating = first_float(ld["aggregateRating"].get("ratingValue"))
         ratings_count = first_int(ld["aggregateRating"].get("reviewCount"))
     histogram = []
     for li in soup.select(".ux-histogram__item"):
         stars = first_int(_text(li.select_one(".ux-histogram__item--bar--stars")))
-        count = first_int((_text(li.select_one(".ux-histogram__item--bar--c")) or "").replace(",", ""))
+        count = lang.count(_text(li.select_one(".ux-histogram__item--bar--c")))
         if stars:
             histogram.append({"stars": stars, "count": count})
     aspects = []
@@ -897,31 +1141,35 @@ def parse_product(html, product_id):
         seller_items = [_text(n) for n in right.select(".x-sellercard-atf__data-item")]
         seller_name = seller_count = seller_percent = None
         for text in seller_items:
-            match = re.match(r"^(.+?)\s*\(([\d,]+)\)$", text or "")
+            match = re.match(r"^(.+?)\s*\(([\d,.\u00a0\u202f ]+)\)$", text or "")
             if match:
-                seller_name, seller_count = match.group(1), int(match.group(2).replace(",", ""))
-            elif text and "positive" in text:
-                seller_percent = first_float(text)
+                seller_name, seller_count = match.group(1), lang.count(match.group(2))
+            elif text and "%" in text:
+                seller_percent = float(lang.number(text))
         shipping = _text(right.select_one(".x-shipping-cost"))
         condition = _text(right.select_one('.x-item-condition-text [aria-hidden="true"]')) or _text(right.select_one(".x-item-condition-text"))
         featured = {
-            "price": money(_text(right.select_one(".x-price-primary"))),
+            "price": money(_text(right.select_one(".x-price-primary")), site.currency),
             "shipping": shipping,
             "condition": condition,
             "delivery": [t for t in (_text(n) for n in right.select(".x-delivery-message__textual-display")) if t],
             "seller": {"username": seller_name, "feedback_score": seller_count, "feedback_percent": seller_percent},
         }
 
-    listings_holder = _section_after(soup, "All listings for this product")
-    listings = [_product_card(card) for card in (listings_holder.select(".x-card") if listings_holder is not None else [])]
+    # the "All listings for this product" grid, by its own class (its title is in the site's language)
+    cards = soup.select(".x-prp-all-listings_grid .x-card")
+    if not cards:
+        listings_holder = _section_after(soup, "All listings for this product")
+        cards = listings_holder.select(".x-card") if listings_holder is not None else []
+    listings = [_product_card(card, site, words) for card in cards]
     description = _text(soup.select_one(".x-item-description .ux-layout-section__textual-display")) or _text(soup.select_one(".x-sku-description"))
-    if description and description.lower().startswith("see full description"):
+    if description and words.match("full_description", description):
         description = None
     images = [i for i in (ld.get("image") or []) if isinstance(i, str)]
     return {
         "product_id": product_id,
         "title": _text(soup.select_one("h1.x-item-title__mainTitle")) or clean(ld.get("name")),
-        "link": refs.product_link(product_id),
+        "link": refs.product_link(product_id, site.country),
         "brand": by_name.get("brand") or clean(ld.get("brand") if isinstance(ld.get("brand"), str) else None),
         "model": by_name.get("model") or clean(ld.get("model")),
         "mpn": by_name.get("mpn"),
@@ -937,7 +1185,7 @@ def parse_product(html, product_id):
         "details": details,
         "featured_offer": featured,
         "listings": [l for l in listings if l["item_id"]],
-        "reviews": [_page_review(node) for node in soup.select(".x-review-section")],
+        "reviews": [_page_review(node, site, words) for node in soup.select(".x-review-section")],
     }
 
 
@@ -1024,14 +1272,37 @@ def _labels_values(section):
     return rows
 
 
+def _span_texts(node):
+    """The texts of a textual display's spans, one per span."""
+    spans = node.get("textSpans") if isinstance(node, dict) else None
+    return [t for t in (clean(span.get("text")) for span in spans or [] if isinstance(span, dict)) if t]
+
+
+def _keyed_values(section):
+    """{key: [values]} of a layout section: the keys are the page's own names of its rows
+    ("shipping", "deliverto", "importCharges", "returns"), the same in every language."""
+    items = _g(section, "dataItems")
+    if not isinstance(items, dict):
+        return {}
+    out = {}
+    for key, item in items.items():
+        if isinstance(item, dict):
+            values = [v for v in (_spans(v) for v in item.get("values") or []) if v]
+            if values:
+                out[key] = values
+    return out
+
+
 def _dash(text):
     """A placeholder dash ("--") -> None."""
     return None if text is None or not text.strip("-– ") else text
 
 
-def _strip_cta(text):
+def _strip_cta(text, words=lang.WORDS["en"]):
     """A value without the page's own link words at its end ("... See details")."""
-    return clean(re.sub(r"\s*\.?\s*(See details|Learn more|Read more|View all revisions)\s*$", "", text or "")) if text else None
+    if not text:
+        return None
+    return clean(re.sub(rf"\s*\.?\s*(?:{words.pattern('links').pattern})\s*$", "", text, flags=re.I))
 
 
 def _item_images(modules):
@@ -1059,15 +1330,6 @@ def _item_videos(modules):
     return out
 
 
-def _month_year(text):
-    """"Mar 2004" -> "2004-03"; anything else -> None."""
-    match = re.match(r"^([A-Za-z]{3})[a-z]*\s+(\d{4})$", text or "")
-    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-    if not match or match.group(1).lower() not in months:
-        return None
-    return f"{match.group(2)}-{months.index(match.group(1).lower()) + 1:02d}"
-
-
 def _item_seller(modules, ld):
     card = _g(modules, "SELLER_CARD_ATF", "sections", 0) or {}
     store_sections = _g(modules, "STORE_INFORMATION", "sections") or []
@@ -1077,72 +1339,77 @@ def _item_seller(modules, ld):
     percent = score = sold = None
     for item in card.get("dataItems") or []:
         text = _spans(item) or ""
-        if "positive" in text:
-            percent = first_float(text)
+        if "%" in text:                          # "99.6% positive", "99,7% d'évaluations positives"
+            percent = lang.number(text)
     for item in card.get("sellerNameDataItems") or []:
         text = (_spans(item) or "").strip("() ")
-        if re.match(r"^[\d,]+$", text):
-            score = int(text.replace(",", ""))
-    subtitle = _spans(_g(store, "subTitles", 0)) or ""
-    match = re.search(r"([\d.,]+[KMB]?)\s+items? sold", subtitle)
-    if match:
-        sold = scaled_number(match.group(1))
-    if percent is None and "positive" in subtitle:
-        percent = first_float(subtitle)
+        if re.match(r"^[\d,.\u00a0\u202f ]+$", text):
+            score = lang.count(text)
+    # "99.6% positive feedback•167K items sold", "99,9% di feedback positivi•8,7 mila oggetti venduti"
+    for part in (_spans(_g(store, "subTitles", 0)) or "").split("•"):
+        if "%" in part:
+            percent = lang.number(part) if percent is None else percent
+        elif re.search(r"\d", part):
+            sold = lang.count(part)
     joined = None
-    for item in store.get("dataItems") or []:
-        text = _spans(item) or ""
-        if text.startswith("Joined"):
-            joined = text[len("Joined"):].strip()
+    for item in store.get("dataItems") or []:    # "Joined Mar 2004", "Membre depuis Aug 2011", "Su eBay da: Oct 2018"
+        joined = joined or lang.month_year(_spans(item))
     ratings = []
     for detail in _g(modules, "DETAILED_SELLER_RATING_SUMMARY_V2", "ratingDetails") or []:
         label = _spans(detail.get("ratingLabel"))
         if label:
             ratings.append({"name": label, "rating": first_float(_g(detail, "starRating", "averageRating", "value"))})
-    confidence = [_spans(s.get("title")) for s in _g(modules, "SHOP_WITH_CONFIDENCE", "sections") or [] if isinstance(s, dict)]
+    confidence = [s for s in _g(modules, "SHOP_WITH_CONFIDENCE", "sections") or [] if isinstance(s, dict)]
     return {
         "username": clean(_g(modules, "SEMANTIC_DATA", "sellerUserName")),
         "name": name,
         "link": link,
         "has_store": bool(link and "/str/" in link),
         "logo": _g(card, "profileLogo", "URL") or _g(store, "logo", "URL"),
-        "feedback_percent": percent,
+        "feedback_percent": float(percent) if percent is not None else None,
         "feedback_score": score,
         "items_sold": sold,
-        "member_since": _month_year(joined),
+        "member_since": joined,
         "about": _spans(_g(store, "sellerBio")),
-        "is_top_rated": any(c and "Top Rated" in c for c in confidence),
+        # the "Top Rated Plus" row: by its icon, the same on every site (its title is in the site's language)
+        "is_top_rated": any("TOP_RATED" in (_g(c, "icon", "name") or "") or "Top Rated" in (_spans(c.get("title")) or "")
+                            for c in confidence),
         "detailed_ratings": ratings,
     }
 
 
-_ESTIMATE_RE = re.compile(r"^(Get it|Estimated|Est\. delivery|Delivered|Arrives)\b", re.I)
-
-
-def _item_shipping(modules, ld):
-    atf = _g(modules, "SHIPPING_ATF_SECTION_MODULE", "sections", "shipping") or {}
-    rows = dict(_labels_values(atf))
-    shipping_values = rows.get("Shipping") or []
-    summary = _strip_cta(shipping_values[0]) if shipping_values else None
-    location = next((v.split(":", 1)[1].strip() for v in shipping_values if v.startswith("Located in:")), None)
-    extra = [_strip_cta(v) for v in shipping_values[1:] if not v.startswith("Located in:")]
-    delivery = _strip_cta((rows.get("Delivery") or [None])[0])
+def _item_shipping(modules, ld, site, words):
+    """The shipping block of the buy box. Its rows are read by the page's own keys: "shipping"
+    (the service, further lines, where the item is), "deliverto" (the estimate), "importCharges"."""
+    rows = _keyed_values(_g(modules, "SHIPPING_ATF_SECTION_MODULE", "sections", "shipping") or {})
+    shipping_values = rows.get("shipping") or []
+    summary = _strip_cta(shipping_values[0], words) if shipping_values else None
+    location = None
+    extra = []
+    for value in shipping_values[1:]:
+        label, colon, place = value.partition(":")
+        if colon and words.match("location_label", label):      # "Located in: San Jose, California, United States"
+            location = place.strip()
+        else:
+            extra.append(_strip_cta(value, words))
+    delivery = _strip_cta((rows.get("deliverto") or [None])[0], words)
     if delivery is None:
         # a fast-shipping listing writes its estimate inside the Shipping row:
         # "Free 2-4 day delivery" / "Get it between Thu, Dec 3 and Sat, Dec 5 to 10025"
-        estimate = next((e for e in extra if e and _ESTIMATE_RE.match(e)), None)
+        estimate = next((e for e in extra if e and (words.match("estimate", e) or words.search("to_place", e))), None)
         if estimate:
             delivery = estimate
             extra = [e for e in extra if e != estimate]
     zip_code = None
-    match = re.search(r"\bto\s+([A-Z0-9][A-Z0-9 \-]{2,9})$", delivery or "")
+    match = words.search("to_place", delivery or "")
     if match:
         zip_code = match.group(1)
     cost = None
     is_free = None
     if summary:
-        is_free = summary.lower().startswith("free")
-        cost = {"amount": 0, "currency": "USD"} if is_free else (money(summary) if re.search(r"\d", summary) else None)
+        is_free = bool(words.match("free", summary))
+        cost = {"amount": 0, "currency": site.currency} if is_free else (
+            money(summary, site.currency) if _priced(summary, site.currency) else None)      # money() reads "(approx US $17.51)"
     if cost is None:
         rate = _g(ld, "offers", "shippingDetails", 0, "shippingRate") if isinstance(_g(ld, "offers", "shippingDetails"), list) else None
         if isinstance(rate, dict) and rate.get("value") is not None:
@@ -1156,20 +1423,21 @@ def _item_shipping(modules, ld):
         "delivery": delivery,
         "delivery_zip_code": zip_code,
         "item_location": location,
-        "import_fees": _strip_cta((rows.get("Import fees") or [None])[0]),
-        "notes": [e for e in extra if e] + [_strip_cta(v) for k, vs in rows.items() if k not in ("Shipping", "Delivery", "Import fees") for v in vs],
+        "import_fees": _strip_cta((rows.get("importCharges") or [None])[0], words),
+        "notes": [e for e in extra if e] + [_strip_cta(v, words) for k, vs in rows.items()
+                                            if k not in ("shipping", "deliverto", "importCharges") for v in vs],
     }
 
 
-def _item_returns(modules, ld):
-    atf = dict(_labels_values(_g(modules, "RETURNS_ATF_SECTION_MODULE", "sections", "returns") or {}))
+def _item_returns(modules, ld, words):
+    atf = _keyed_values(_g(modules, "RETURNS_ATF_SECTION_MODULE", "sections", "returns") or {})
     details = [{"name": label, "value": " ".join(values)}
                for label, values in _labels_values(_g(modules, "RETURNS_SECTION_MODULE", "sections", "returns") or {})]
     policy = _g(ld, "offers", "hasMerchantReturnPolicy", 0) if isinstance(_g(ld, "offers", "hasMerchantReturnPolicy"), list) else None
-    summary = _strip_cta((atf.get("Returns") or [None])[0])
+    summary = _strip_cta((atf.get("returns") or [None])[0], words)
     accepted = None
     if summary:
-        accepted = not re.search(r"does not accept|no returns", summary, re.I)
+        accepted = not words.match("no_returns", summary)
     return {
         "summary": summary,
         "is_accepted": accepted,
@@ -1178,7 +1446,7 @@ def _item_returns(modules, ld):
     }
 
 
-def _item_variations(modules):
+def _item_variations(modules, words=lang.WORDS["en"]):
     """A multi-variation listing: the option menus and every combination with its price."""
     msku = _g(modules, "MSKU")
     if not isinstance(msku, dict):
@@ -1205,7 +1473,7 @@ def _item_variations(modules):
         stock = None
         if config_exact_stock():
             stock = first_int(_g(quantity, "quantityInput", "validations", 0, "maxValue"))
-        availability, sold = _availability(_spans(quantity.get("availabilitySignal")))
+        availability, sold = _availability(quantity.get("availabilitySignal"), words)
         variants.append({
             "variation_id": str(variation_id),
             "options": combos.get(str(variation_id), []),
@@ -1218,15 +1486,17 @@ def _item_variations(modules):
     return {"options": menus, "variants": variants}
 
 
-def _availability(text):
-    """"More than 10 available123 sold" -> ("More than 10 available", 123)."""
-    text = text or ""
-    sold = None
-    match = re.search(r"([\d,]+)\s+sold", text)
-    if match:
-        sold = int(match.group(1).replace(",", ""))
-        text = text[:match.start()] + text[match.end():]
-    return clean(text.strip(" /·•")), sold
+def _availability(signal, words=lang.WORDS["en"]):
+    """The stock line of the buy box, one span per fact ("More than 10 available", "123 sold")
+    -> ("More than 10 available", 123)."""
+    kept, sold = [], None
+    for text in _span_texts(signal) or ([_spans(signal)] if _spans(signal) else []):
+        match = words.match("sold", text.strip(" /·•"))
+        if match and sold is None:
+            sold = lang.count(next(group for group in match.groups() if group))
+        else:
+            kept.append(text)
+    return clean(" ".join(kept).strip(" /·•")), sold
 
 
 def config_exact_stock():
@@ -1239,7 +1509,7 @@ def config_exact_stock():
         return False
 
 
-def _item_reviews(modules):
+def _item_reviews(modules, site, words):
     reviews = _g(modules, "REVIEWS")
     if not isinstance(reviews, dict):
         return None
@@ -1247,19 +1517,19 @@ def _item_reviews(modules):
     for record in reviews.get("reviewRecords") or []:
         info = record.get("purchaseInfo") or {}
         pairs = []
-        for key in ("verifiedPurchase", "listingCondition", "soldBy"):
+        for key, name in (("verifiedPurchase", "verified"), ("listingCondition", "condition"), ("soldBy", "sold_by")):
             text = _spans(info.get(key)) or ""
             if ":" in text:
-                pairs.append(tuple(text.split(":", 1)))
-        author = (_spans(record.get("author")) or "").replace("by ", "", 1).strip() or None
+                pairs.append((name, text.split(":", 1)[1]))
+        author = re.sub(rf"^(?:{words.pattern('by').pattern})", "", _spans(record.get("author")) or "", flags=re.I).strip() or None
         rows.append({
             "review_id": str(record.get("reviewId")) if record.get("reviewId") else None,
             "title": clean(record.get("title")) if isinstance(record.get("title"), str) else _spans(record.get("title")),
             "text": _spans(record.get("description")),
             "rating": first_float(_g(record, "starRating", "averageRating", "value")),
-            "date": iso_date(_spans(record.get("creationDate")) or record.get("creationDate")),
+            "date": _date(_spans(record.get("creationDate")) or record.get("creationDate")),
             "author": author,
-            **_review_attributes(pairs),
+            **_review_attributes(pairs, words),
             "label": _spans(record.get("reviewType")),
         })
     link = _g(reviews, "seeAllReviews", "action", "URL") or _g(reviews, "footer", "action", "URL") or ""
@@ -1268,9 +1538,9 @@ def _item_reviews(modules):
                  for h in reviews.get("ratingHistograms") or [] if isinstance(h, dict) and first_int(h.get("rating"))]
     return {
         "product_id": match.group(1) if match else None,
-        "link": refs.product_link(match.group(1)) if match else None,
+        "link": refs.product_link(match.group(1), site.country) if match else None,
         "rating": first_float(_g(reviews, "starRating", "averageRating", "value")),
-        "ratings_count": first_int((_spans(_g(reviews, "starRating", "count")) or "").replace(",", "")),
+        "ratings_count": lang.count(_spans(_g(reviews, "starRating", "count"))),
         "rating_histogram": histogram,
         "reviews": rows,
     }
@@ -1286,12 +1556,12 @@ def _card_reply(card):
             "comment": _spans(reply.get("comment"))}
 
 
-def _feedback_card(card):
+def _feedback_card(card, site):
     info = card.get("feedbackInfo") or {}
     who = _spans(info.get("context")) or ""
-    match = re.match(r"^(.+?)\s*\(([\d,]+)\)$", who)
+    match = re.match(r"^(.+?)\s*\(([\d,.\u00a0\u202f ]+)\)$", who)
     summary = _spans(_g(info, "item", "itemSummary")) or ""
-    item = re.search(r"\(#\s*(\d{9,14})\s*\)\s*$", summary)
+    item = _ITEM_NUMBER_RE.search(summary)       # "(#156831672234)", "(n°188816593028)", "(Nr. 188816593028)"
     return {
         "feedback_id": str(card.get("feedbackId")) if card.get("feedbackId") else None,
         "rating": (_g(info, "rating", "name") or "").lower() or None,
@@ -1299,41 +1569,45 @@ def _feedback_card(card):
         "when": _spans(info.get("contextTime")),
         "is_verified_purchase": bool(_spans(info.get("verifiedPurchaseSignal"))),
         "from": {"username": match.group(1) if match else (who or None),
-                 "feedback_score": int(match.group(2).replace(",", "")) if match else None},
+                 "feedback_score": lang.count(match.group(2)) if match else None},
         "item": {"item_id": item.group(1), "title": clean(summary[:item.start()]),
-                 "link": refs.item_link(item.group(1))} if item else None,
+                 "link": refs.item_link(item.group(1), site.country)} if item else None,
         "image": _g(info, "image", "URL"),
         "reply": _card_reply(card),
     }
 
 
-def _item_feedback(modules):
+def _item_feedback(modules, site):
     """The seller feedback the item page shows: the totals, the rows about
-    this item and the rows about the seller's other items."""
+    this item and the rows about the seller's other items. With two tabs the
+    first is "This item (90)" and the second "All items"; a page without tabs
+    shows the seller's feedback as one list."""
     module = _g(modules, "FEEDBACK_DETAIL_LIST_TABBED_V2") or _g(modules, "FEEDBACK_DETAIL_LIST_V2")
     if not isinstance(module, dict):
         return None
-    tabs = module.get("feedbackTabViews") or [module]
+    tabs = module.get("feedbackTabViews") or [view for view in (module.get("feedbackView"),) if isinstance(view, dict)] or [module]
     this_item, all_items = [], []
     item_count = None
-    for tab in tabs:
+    for n, tab in enumerate(tabs):
         label = _spans(_g(tab, "tab", "label")) or ""
-        cards = [_feedback_card(card) for card in tab.get("feedbackCards") or []]
-        if label.startswith("This item"):
-            match = re.search(r"\(([\d,]+)\)", label)
-            item_count = int(match.group(1).replace(",", "")) if match else None
+        cards = [_feedback_card(card, site) for card in tab.get("feedbackCards") or []]
+        if n == 0 and len(tabs) > 1:
+            match = re.search(r"\(([\d,.\u00a0\u202f ]+)\)", label)
+            item_count = lang.count(match.group(1)) if match else None
             this_item = cards
         else:
             all_items += cards
     title = _spans(module.get("label")) or _spans(module.get("title")) or ""
-    match = re.search(r"\(([\d,]+)\)", title)
-    return {"total_count": int(match.group(1).replace(",", "")) if match else None,
+    match = re.search(r"\(([\d,.\u00a0\u202f ]+)\)", title)
+    return {"total_count": lang.count(match.group(1)) if match else None,
             "this_item_count": item_count, "this_item": this_item, "all_items": all_items}
 
 
-def parse_item(html, item_id, is_ended=False):
+def parse_item(html, item_id, is_ended=False, country=None):
     """An item page -> one listing record. An ended listing's page is sparse:
-    the same keys, most of them null."""
+    the same keys, most of them null. `country` names the site the page is from."""
+    site = refs.site(country)
+    words = lang.words(site.language)
     model = page_model(html)
     if model is None:
         return None
@@ -1352,7 +1626,7 @@ def parse_item(html, item_id, is_ended=False):
         price = {"amount": int(amount) if amount == int(amount) else round(amount, 2),
                  "currency": _g(ld, "offers", "priceCurrency"), "original_amount": None, "original_currency": None}
     if price is None:        # an ended listing keeps its last price on a small card
-        last = money(_spans(_g(modules, "ITEM_CONDENSED", "price")))
+        last = money(_spans(_g(modules, "ITEM_CONDENSED", "price")), site.currency)
         if last:
             price = {**last, "original_amount": None, "original_currency": None}
     price_text = _spans(bid if is_auction else bin_price) or ""
@@ -1362,7 +1636,8 @@ def parse_item(html, item_id, is_ended=False):
         if label:
             actions.append(label)
     actions_text = fastjson.dumps(_g(modules, "BUY_BOX_CTA") or {})
-    accepts_offers = "Make offer" in actions_text or "MAKE_OFFER" in actions_text or "Best Offer" in actions_text
+    accepts_offers = ("Make offer" in actions_text or "MAKE_OFFER" in actions_text or "Best Offer" in actions_text
+                      or "BEST_OFFER" in actions_text)
 
     condition_module = _g(modules, "CONDITION") or {}
     about_condition = None
@@ -1381,10 +1656,10 @@ def parse_item(html, item_id, is_ended=False):
             # without a bubble the row itself reads "New with packaging: This item is brand new ..."
             about_condition, _, about_description = values[0].partition(": ")
             condition_description = condition_description or about_description or None
-            condition_description = clean(re.sub(r"\s*See all condition definitions\s*$", "", condition_description or ""))
+            condition_description = _strip_cta(condition_description, words)
             continue
         if key == "sellerNotes":
-            seller_notes = _strip_cta(values[0]).strip("“”\" ") if values[0] else None
+            seller_notes = _strip_cta(values[0], words).strip("“”«»„\" ") if values[0] else None
             continue
         specifics.append({"name": label, "value": ", ".join(values) if len(values) > 1 else values[0]})
 
@@ -1401,13 +1676,13 @@ def parse_item(html, item_id, is_ended=False):
         breadcrumbs[-1]["category_id"] = category_id
 
     quantity = _g(modules, "QUANTITY") or {}
-    availability, sold = _availability(_spans(quantity.get("availabilitySignal")))
+    availability, sold = _availability(quantity.get("availabilitySignal"), words)
     watchers = first_int(_g(model, "data", "pixListingById", "pixListing", "listingRef", "listing", "watchCount"))
     if watchers is None:      # the heart's label rounds: "Add to watchlist - 4.4K watchers"
         watch_text = _g(modules, "PICTURE", "mainViewWatchAction", "offCallToAction", "accessibilityText") or ""
-        match = re.search(r"([\d.,]+[KM]?)\s+watchers?", watch_text)
-        if match:
-            watchers = scaled_number(match.group(1))
+        _, dash, counted = watch_text.partition(" - ")          # the count follows the button's own label
+        if dash and re.search(r"\d", counted):
+            watchers = lang.count(counted)
     signals = []
     for section in _g(modules, "CONVERSATIONAL_SIGNALS", "sections") or []:
         for item in section.get("dataItems") or []:
@@ -1430,10 +1705,7 @@ def parse_item(html, item_id, is_ended=False):
         })
 
     revision = _spans(_g(modules, "ITEM_SPEC_SUMMARY", "sections", "revisionHistory", "dataItems", "revisionHistory")) or ""
-    last_updated = None
-    match = re.search(r"Last updated on\s+([A-Za-z]{3} \d{1,2}, \d{4})", revision)
-    if match:
-        last_updated = iso_date(match.group(1))
+    last_updated = lang.date(revision)          # "Last updated on Dec 01, 2026 10:12:13 PST", "... le 01 déc. 2026 ..."
     offers = _g(ld, "offers") if isinstance(_g(ld, "offers"), dict) else {}
     payment_methods = []
     for method in offers.get("acceptedPaymentMethod") or []:
@@ -1444,7 +1716,7 @@ def parse_item(html, item_id, is_ended=False):
     brand = _g(ld, "brand", "name") if isinstance(_g(ld, "brand"), dict) else _g(ld, "brand")
     status = (semantic.get("listingStatus") or ("ENDED" if is_ended else None))
     stock = first_int(_g(quantity, "quantityInput", "validations", 0, "maxValue")) if config_exact_stock() else None
-    variations = _item_variations(modules)
+    variations = _item_variations(modules, words)
     if price is not None:
         amounts = [v["price"]["amount"] for v in (variations or {}).get("variants") or [] if v.get("price")]
         price = {"amount": min(amounts + [price["amount"]]) if amounts else price["amount"],
@@ -1453,10 +1725,11 @@ def parse_item(html, item_id, is_ended=False):
                  "original_currency": price.get("original_currency")}
     record = {
         "item_id": str(item_id),
-        "title": clean(_g(modules, "TITLE", "mainTitle") if isinstance(_g(modules, "TITLE", "mainTitle"), str)
-                       else _spans(_g(modules, "TITLE", "mainTitle"))) or clean(ld.get("name")),
+        # the page breaks a long word with <wbr/>: not part of the title
+        "title": clean(re.sub(r"<wbr\s*/?>", "", (_g(modules, "TITLE", "mainTitle") if isinstance(_g(modules, "TITLE", "mainTitle"), str)
+                                                   else _spans(_g(modules, "TITLE", "mainTitle"))) or "")) or clean(ld.get("name")),
         "subtitle": _spans(_g(modules, "TITLE", "subTitle")),
-        "link": refs.item_link(item_id),
+        "link": refs.item_link(item_id, site.country),
         "status": status.lower() if status else None,
         "is_ended": bool(is_ended or (status and status.upper() != "ACTIVE")),
         "marketplace": clean(semantic.get("marketplaceListedOn")),
@@ -1464,7 +1737,7 @@ def parse_item(html, item_id, is_ended=False):
         "ends_at": iso_datetime(_g(semantic, "endDate", "value")),
         "last_updated": last_updated,
         "price": price,
-        "price_unit": "each" if price_text.endswith("/ea") else None,
+        "price_unit": "each" if words.match("each", price_text) else None,
         "is_auction": is_auction,
         "has_buy_it_now": bin_price is not None,
         "accepts_offers": accepts_offers,
@@ -1499,12 +1772,12 @@ def parse_item(html, item_id, is_ended=False):
         "item_specifics": specifics,
         "variations": variations,
         "volume_pricing": tiers,
-        "shipping": _item_shipping(modules, ld),
-        "returns": _item_returns(modules, ld),
+        "shipping": _item_shipping(modules, ld, site, words),
+        "returns": _item_returns(modules, ld, words),
         "payment_methods": payment_methods,
         "seller": _item_seller(modules, ld),
-        "product_reviews": _item_reviews(modules),
-        "seller_feedback": _item_feedback(modules),
+        "product_reviews": _item_reviews(modules, site, words),
+        "seller_feedback": _item_feedback(modules, site),
         "description": None,
         "description_link": description_link.split("?")[0] if description_link else None,
     }

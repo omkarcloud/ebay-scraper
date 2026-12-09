@@ -60,6 +60,8 @@ eBay sits behind Akamai, which lets only some addresses see its search and item 
 
 **So use a rotating US residential proxy: each new session then gets a fresh US address, and the scraper keeps the ones eBay lets in.** Set it like this: `EBAY_PROXY=http://user:pass@host:port python run.py`.
 
+For another country's eBay site (`country=UK`, `DE`, ...), set a proxy of that country too, so shipping is priced for a buyer there: `EBAY_PROXY_UK=http://user:pass@host:port` (also `_DE`, `_FR`, `_IT`, `_ES`, `_CA`, `_AU`).
+
 The first search or item call can take up to a minute while the scraper finds an address eBay lets in. Got a `502`? eBay refused every address it tried: call again.
 
 3️⃣ Get your first data:
@@ -107,6 +109,8 @@ All 9 endpoints are now live at `http://localhost:8000`.
 | Seller Items | `/sellers/items` | Every listing of a seller, with the same filters as search |
 | Seller Reviews | `/sellers/reviews` | Every feedback with comment, item, reply and 12-month totals |
 | Categories | `/categories/list` | All 1,406 eBay categories with the IDs search takes |
+
+Every endpoint takes `country`: `US` (default), `UK`, `DE`, `FR`, `IT`, `ES`, `CA` or `AU`. You get that eBay site's listings, with its prices, currency, shipping and links.
 
 ## 🔍 Exploring Parameters
 

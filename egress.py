@@ -3,6 +3,18 @@ connection, or through the proxy config.py names; there is no exit policy
 here, so every session is a plain curl_cffi session."""
 
 ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+# What Chrome in each country announces: a session says the language of the
+# country its eBay site is asked from.
+ACCEPT_LANGUAGES = {
+    "us": ACCEPT_LANGUAGE,
+    "gb": "en-GB,en;q=0.9",
+    "de": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+    "fr": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "it": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
+    "es": "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7",
+    "ca": "en-CA,en;q=0.9,fr-CA;q=0.8",
+    "au": "en-AU,en;q=0.9",
+}
 
 
 def site_accept_language(site=None):
@@ -10,7 +22,7 @@ def site_accept_language(site=None):
 
 
 def accept_language(proxy=None, country=None):
-    return ACCEPT_LANGUAGE
+    return ACCEPT_LANGUAGES.get((country or "us").lower(), ACCEPT_LANGUAGE)
 
 
 def gateway_country(exit=None):

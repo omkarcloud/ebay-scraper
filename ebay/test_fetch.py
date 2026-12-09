@@ -40,15 +40,19 @@ class Answer:
 PAGE = "<html><head><title>Something for sale | eBay</title></head><body>" + "x" * 200 + "</body></html>"
 
 
+def reset_state():
+    for book in fetch._books.values():           # every site's own good addresses
+        book.clear()
+    fetch._pages.reset()
+    fetch._profile.reset()
+    fetch._local.__dict__.clear()
+
+
 @pytest.fixture(autouse=True)
 def clean_state():
-    fetch._addresses.clear()
-    fetch._pages.reset()
-    fetch._profile.reset()
+    reset_state()
     yield
-    fetch._addresses.clear()
-    fetch._pages.reset()
-    fetch._profile.reset()
+    reset_state()
 
 
 # ---- reading an answer ------------------------------------------------------------------
@@ -465,3 +469,131 @@ def test_plain_falls_back_to_a_page_session_when_every_retry_is_refused(monkeypa
     monkeypatch.setattr(fetch, "_drop_session", lambda: None)
     monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True: (200, PAGE, url))
     assert fetch._plain("https://www.ebay.com/p/1", "product 1") == (200, PAGE, "https://www.ebay.com/p/1")
+
+
+# ---- other countries' sites -------------------------------------------------------------
+# Each site (ebay/refs.py SITES) has its own bot wall and cookies: its own addresses and
+# sessions, asked through the proxy config names for its country. A link's host names its site.
+
+DE = "https://www.ebay.de"
+
+
+def test_a_site_is_asked_through_the_proxy_of_its_country(monkeypatch):
+    from ebay import refs
+    monkeypatch.setattr(config, "EBAY_PROXIES", {"DE": "http://u:p@de-proxy:1"}, raising=False)
+    monkeypatch.setattr(config, "EBAY_EXIT", "http://u:p@us-proxy:1")
+    monkeypatch.setattr(config, "EBAY_FALLBACK_EXIT", None)
+    assert fetch._exit_in("http://u:p@us-proxy:1", refs.site("DE")) == "http://u:p@de-proxy:1"
+    assert fetch._exit_in("http://u:p@us-proxy:1", refs.site("FR")) == "http://u:p@us-proxy:1"     # none named: the general one
+    assert fetch._exit_in(None, refs.site("UK")) is None
+    assert fetch._hunt_exit(0) == "http://u:p@us-proxy:1" and fetch._hunt_exit(0, refs.site("DE")) == "http://u:p@de-proxy:1"
+
+
+def test_each_site_keeps_its_own_addresses(monkeypatch):
+    monkeypatch.setattr(config, "EBAY_HUNT_PARALLEL", 2)
+    monkeypatch.setattr(config, "EBAY_ADDRESS_TRIES", 2)
+    hunted = []
+    monkeypatch.setattr(fetch, "_new_address", lambda n, profile, site=fetch.US: hunted.append(site.country) or f"{site.country}{n}")
+    monkeypatch.setattr(fetch, "_try_address", lambda address, site=fetch.US: FakeSession(address, True) if address in ("DE1", "de-kept") else None)
+    assert fetch._mint("DE").proxy == "DE1" and hunted == ["DE", "DE"]
+    fetch._books["DE"].keep("de-kept")
+    assert fetch._addresses.take() is None                           # the US site knows nothing of it
+    assert fetch._mint("DE").proxy == "de-kept" and hunted == ["DE", "DE"]
+    spent = FakeSession("de-addr", True)
+    from ebay import refs
+    spent.site, spent.served = refs.site("DE"), 15
+    fetch._retired(spent, "spent")
+    assert fetch._addresses.take() is None and fetch._books["DE"].take() == "de-addr"
+
+
+def test_a_page_of_another_site_rides_that_sites_sessions(monkeypatch):
+    curl = Curl([Answer(200, PAGE, url=DE + "/itm/1")])
+    keys = []
+    monkeypatch.setattr(config, "RETRY_BACKOFF", 0)
+
+    def mint(key, hint=None):
+        import identity_pool
+        keys.append(key)
+        sess = identity_pool.Identity(exit="addr")
+        sess.curl, sess.proxy, sess.address, sess.served, sess.close = curl, "addr", ("addr", "safari184"), 0, lambda: None
+        return sess
+    monkeypatch.setattr(fetch._pages, "_mint_fn", mint)
+    assert fetch._page(DE + "/itm/1", "item 1")[0] == 200
+    assert keys == ["DE"]
+    url, kwargs = curl.calls[0]
+    assert url == DE + "/itm/1" and kwargs["headers"] == {"referer": "https://www.ebay.de/"}
+
+
+def test_a_plain_page_of_another_site_is_primed_on_that_site(monkeypatch):
+    sent = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            sent.append(url)
+            return Answer(206 if "robots" in url else 200, PAGE, url=url)
+    sites = []
+    monkeypatch.setattr(fetch, "_session", lambda site=fetch.US: sites.append(site.country) or Session())
+    fetch._plain("https://www.ebay.co.uk/p/1", "product 1")
+    fetch._plain("https://www.ebay.co.uk/p/2", "product 2")
+    fetch._plain("https://www.ebay.com/p/1", "product 1")
+    assert sent == ["https://www.ebay.co.uk/robots.txt", "https://www.ebay.co.uk/p/1", "https://www.ebay.co.uk/p/2",
+                    "https://www.ebay.com/robots.txt", "https://www.ebay.com/p/1"]          # once per site
+    assert sites == ["UK", "UK", "US"]
+
+
+def test_the_calls_ask_the_countrys_site(monkeypatch):
+    from ebay import api
+    params = api._search_params("tastatur", 2, 60, None, None, None, None, None, None, None, None, "10115", country="DE")
+    assert fetch.search_link(params, "DE") == "https://www.ebay.de/sch/i.html?_nkw=tastatur&_stpos=10115&_fcid=77&_pgn=2"
+    assert api._default_zip("US") == config.EBAY_DEFAULT_ZIP and api._default_zip("UK") == "EC1A 1BB"
+    asked = []
+
+    def page(url, label, follow=True):
+        asked.append(url)
+        return 200, PAGE, url
+    monkeypatch.setattr(fetch, "_page", page)
+    monkeypatch.setattr(fetch, "_plain", page)
+    fetch.fetch_search({"_nkw": "x"}, "FR")
+    fetch.fetch_item("156831672234", "UK")
+    fetch.fetch_product("12072564491", "AU")
+    fetch.fetch_categories("CA")
+    assert asked == ["https://www.ebay.fr/sch/i.html?_nkw=x", "https://www.ebay.co.uk/itm/156831672234",
+                     "https://www.ebay.com.au/p/12072564491", "https://www.ebay.ca/n/all-categories"]
+    opened = []
+
+    class Reply:
+        status_code, text = 200, '{"res": {"sug": ["tastatur mechanisch"]}}'
+
+    def open_(url, headers, label, params=None, site=fetch.US):
+        opened.append((url, headers["referer"], params.get("sId") if params else None, site.country))
+        return Reply()
+    monkeypatch.setattr(fetch, "_open", open_)
+    assert fetch.fetch_suggestions("tast", "DE") == {"res": {"sug": ["tastatur mechanisch"]}}
+    assert opened == [("https://autosug.ebay.com/autosug", "https://www.ebay.de/", "77", "DE")]
+
+
+def test_not_found_pages_are_told_without_their_words(monkeypatch):
+    def plain(url, label, follow=True):
+        if "/fdbk/" in url:
+            return 200, fixture("fr_feedback_unknown_user.html" if "nobody" in url else "fr_feedback_rarewaves.html"), url
+        if "/str/" in url:
+            return 410, fixture("uk_seller_store_unknown.html"), url
+        return 200, fixture("fr_seller_user_unknown.html" if "nobody" in url else "fr_seller_store_rarewaves_about.html"), url
+    monkeypatch.setattr(fetch, "_plain", plain)
+    monkeypatch.setattr(fetch, "_page", lambda url, label, follow=True: (404, fixture("fr_item_not_found.html"), url))
+    with pytest.raises(fetch.EbayNotFound):
+        fetch.fetch_seller("nobody", "FR")
+    with pytest.raises(fetch.EbayNotFound):
+        fetch.fetch_seller("store:nostore", "UK")
+    assert fetch.fetch_seller("rarewaves-europe", "FR")[1] == "https://www.ebay.fr/usr/rarewaves-europe"
+    with pytest.raises(fetch.EbayNotFound):
+        fetch.fetch_feedback("nobody", country="FR")
+    with pytest.raises(fetch.EbayNotFound):
+        fetch.fetch_item("199999999991", "FR")
+
+
+def test_the_captcha_page_is_a_refusal_in_any_language():
+    german = ('<html lang=de><head><title>Sicherheitsmaßnahme | eBay</title><script data-inlinepayload=\'{"loggerProps":'
+              '{"serviceName":"splashui"}}\'></script></head><body>' + "x" * 300 + "</body></html>")
+    with pytest.raises(fetch.EbayBlocked, match="Security Measure"):
+        fetch._read(Answer(200, german), "search")

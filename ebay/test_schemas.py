@@ -94,7 +94,7 @@ def test_search_error_messages_say_what_is_accepted():
 @pytest.mark.parametrize("value", ["156831672234", "https://www.ebay.com/itm/156831672234?hash=item1",
                                    "https://www.ebay.com/itm/Corsair-K70/156831672234"])
 def test_item_accepts_id_and_link(value):
-    assert schemas.ItemDetailsSchema().load({"item": value}) == {"item": "156831672234"}
+    assert schemas.ItemDetailsSchema().load({"item": value}) == {"item": "156831672234", "country": "US"}
 
 
 @pytest.mark.parametrize("value", ["", "abc", "123", "https://www.amazon.com/dp/B000"])
@@ -109,7 +109,7 @@ def test_item_error_message():
 
 
 def test_suggestions():
-    assert schemas.ItemsSuggestionsSchema().load({"query": "mech"}) == {"query": "mech"}
+    assert schemas.ItemsSuggestionsSchema().load({"query": "mech"}) == {"query": "mech", "country": "US"}
     assert "query" in errors(schemas.ItemsSuggestionsSchema, {})
     assert "query" in errors(schemas.ItemsSuggestionsSchema, {"query": "x" * 101})
 
@@ -117,9 +117,9 @@ def test_suggestions():
 # ---- sellers ----------------------------------------------------------------------------
 
 def test_seller_accepts_username_and_links():
-    assert schemas.SellerSchema().load({"seller": "OnlyOneDeal"}) == {"seller": "onlyonedeal"}
-    assert schemas.SellerSchema().load({"seller": "https://www.ebay.com/usr/onlyonedeal"}) == {"seller": "onlyonedeal"}
-    assert schemas.SellerSchema().load({"seller": "https://www.ebay.com/str/only1deal"}) == {"seller": "store:only1deal"}
+    assert schemas.SellerSchema().load({"seller": "OnlyOneDeal"}) == {"seller": "onlyonedeal", "country": "US"}
+    assert schemas.SellerSchema().load({"seller": "https://www.ebay.com/usr/onlyonedeal"})["seller"] == "onlyonedeal"
+    assert schemas.SellerSchema().load({"seller": "https://www.ebay.com/str/only1deal"})["seller"] == "store:only1deal"
 
 
 @pytest.mark.parametrize("value", ["", "x", "two words", "https://www.amazon.com/usr/x"])
@@ -139,6 +139,7 @@ def test_seller_items():
 
 def test_seller_reviews_defaults_and_filters():
     data = schemas.SellerReviewsSchema().load({"seller": "onlyonedeal"})
+    assert data.pop("country") == "US"
     assert data == {"seller": "onlyonedeal", "page": 1, "per_page": 25, "role": "All", "period": "All",
                     "rating": None, "sort": None}
     data = schemas.SellerReviewsSchema().load({"seller": "onlyonedeal", "period": "12_months", "rating": "negative",
@@ -170,15 +171,15 @@ def test_seller_reviews_messages():
 # ---- products, categories ---------------------------------------------------------------
 
 def test_product_accepts_id_and_link():
-    assert schemas.ProductSchema().load({"product": "12072564491"}) == {"product": "12072564491"}
-    assert schemas.ProductSchema().load({"product": "https://www.ebay.com/p/12072564491?iid=1"}) == {"product": "12072564491"}
+    assert schemas.ProductSchema().load({"product": "12072564491"}) == {"product": "12072564491", "country": "US"}
+    assert schemas.ProductSchema().load({"product": "https://www.ebay.com/p/12072564491?iid=1"})["product"] == "12072564491"
     with pytest.raises(ValidationError):
         schemas.ProductSchema().load({"product": "abc"})
 
 
 def test_product_reviews():
     data = schemas.ProductReviewsSchema().load({"product": "12072564491", "page": "2", "sort": "newest"})
-    assert data == {"product": "12072564491", "page": 2, "sort": "-lastEditedDate"}
+    assert data == {"product": "12072564491", "page": 2, "sort": "-lastEditedDate", "country": "US"}
     assert schemas.ProductReviewsSchema().load({"product": "12072564491"})["sort"] is None
     # "relevance" is the page's own default order: no sort param at all ("+relevant" is the least relevant first)
     assert schemas.ProductReviewsSchema().load({"product": "12072564491", "sort": "relevance"})["sort"] is None
@@ -187,9 +188,65 @@ def test_product_reviews():
     assert "page" in errors(schemas.ProductReviewsSchema, {"product": "12072564491", "page": "501"})
 
 
-def test_categories_takes_no_param():
-    assert schemas.CategoriesListSchema().load({}) == {}
+def test_categories_takes_the_country_alone():
+    assert schemas.CategoriesListSchema().load({}) == {"country": "US"}
+    assert schemas.CategoriesListSchema().load({"country": "de"}) == {"country": "DE"}
     assert "parent" in errors(schemas.CategoriesListSchema, {"parent": "1"})
+
+
+# ---- country ----------------------------------------------------------------------------
+
+ALL_SCHEMAS = [schemas.ItemsSearchSchema, schemas.ItemDetailsSchema, schemas.ItemsSuggestionsSchema, schemas.SellerSchema,
+               schemas.SellerItemsSchema, schemas.SellerReviewsSchema, schemas.ProductSchema, schemas.ProductReviewsSchema,
+               schemas.CategoriesListSchema]
+REQUIRED = {"ItemsSearchSchema": {"query": "x"}, "ItemDetailsSchema": {"item": "156831672234"},
+            "ItemsSuggestionsSchema": {"query": "x"}, "SellerSchema": {"seller": "onlyonedeal"},
+            "SellerItemsSchema": {"seller": "onlyonedeal"}, "SellerReviewsSchema": {"seller": "onlyonedeal"},
+            "ProductSchema": {"product": "12072564491"}, "ProductReviewsSchema": {"product": "12072564491"},
+            "CategoriesListSchema": {}}
+
+
+@pytest.mark.parametrize("schema", ALL_SCHEMAS)
+def test_every_route_takes_a_country_and_defaults_to_the_us(schema):
+    required = REQUIRED[schema.__name__]
+    assert schema().load(dict(required))["country"] == "US"
+    assert schema().load(dict(required, country=""))["country"] == "US"          # sent empty: as if absent
+    assert schema().load(dict(required, country=" de "))["country"] == "DE"
+    assert schema().load(dict(required, country="UK"))["country"] == "UK"
+    assert schema().load(dict(required, country="gb"))["country"] == "UK"        # the ISO code of the UK
+
+
+@pytest.mark.parametrize("schema", ALL_SCHEMAS)
+def test_an_unknown_country_is_refused_with_the_allowed_values(schema):
+    found = errors(schema, dict(REQUIRED[schema.__name__], country="JP"))
+    assert found["country"] == ["Must be one of: US, UK, DE, FR, IT, ES, CA, AU."]
+
+
+@pytest.mark.parametrize("country, good, bad", [
+    ("US", "90001", "EC1A 1BB"), ("UK", "EC1A 1BB", "90001"), ("UK", "sw1a1aa", "1234"), ("DE", "10115", "1011"),
+    ("FR", "75001", "7500A"), ("IT", "00184", "184"), ("ES", "28001", "2800"), ("CA", "M5H 2N2", "90001"),
+    ("CA", "m5h2n2", "M5H"), ("AU", "2000", "20000"),
+])
+def test_the_postal_code_is_one_of_the_country(country, good, bad):
+    assert schemas.ItemsSearchSchema().load({"query": "x", "country": country, "zip_code": good})["zip_code"] == good
+    assert "zip_code" in errors(schemas.ItemsSearchSchema, {"query": "x", "country": country, "zip_code": bad})
+    assert "zip_code" in errors(schemas.SellerItemsSchema, {"seller": "onlyonedeal", "country": country, "zip_code": bad})
+
+
+def test_the_postal_code_message_names_the_country_form():
+    assert errors(schemas.ItemsSearchSchema, {"query": "x", "country": "UK", "zip_code": "90001"})["zip_code"] == \
+        ["Must be a UK postcode (EC1A 1BB)."]
+    assert errors(schemas.ItemsSearchSchema, {"query": "x", "country": "DE", "zip_code": "ABC"})["zip_code"] == \
+        ["Must be a 5-digit German postal code (10115)."]
+
+
+def test_item_location_has_names_for_any_site():
+    load = schemas.ItemsSearchSchema().load
+    assert load({"query": "x", "item_location": "country_only"})["item_location"] == "1"
+    assert load({"query": "x", "item_location": "us_only"})["item_location"] == "1"
+    assert load({"query": "x", "item_location": "region"})["item_location"] == "3"
+    assert load({"query": "x", "item_location": "north_america"})["item_location"] == "3"
+    assert load({"query": "x", "item_location": "worldwide"})["item_location"] == "2"
 
 
 def test_every_field_has_a_description():

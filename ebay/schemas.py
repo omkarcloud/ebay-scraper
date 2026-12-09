@@ -11,6 +11,11 @@ tables, read from the search page's filter links on 2026-12-01). A value
 the site would silently ignore is refused here: a page size other than
 60 / 120 / 240 falls back to 60 upstream, a page above 100 is refused
 outright, a feedback rating filter needs a period.
+
+Every route takes `country`: the eBay site the answer is read from
+(refs.SITES; US when absent or empty). An unknown value is a 400 that
+names the allowed ones. The ids are the same on every site, so a link of
+any eBay site is accepted whatever the country.
 """
 import re
 
@@ -57,16 +62,39 @@ class SizeField(fields.Integer):
         return size
 
 
-class ZipCodeField(StrippedString):
-    """A US ZIP code (5 digits): the delivery place the results are priced for."""
+class CountryField(StrippedString):
+    """The eBay site an answer is read from: US (default), UK, DE, FR, ...
+    (refs.SITES; GB is read as UK). Absent or empty is the US site."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("load_default", refs.DEFAULT_COUNTRY)
+        kwargs.setdefault("metadata", {"description": COUNTRY_DESCRIPTION})
+        super().__init__(**kwargs)
 
     def _deserialize(self, value, attr, data, **kwargs):
         value = super()._deserialize(value, attr, data, **kwargs)
         if value is None:
-            return None
-        if not re.match(r"^\d{5}$", value):
-            raise ValidationError("Must be a 5-digit US ZIP code (10001).")
-        return value
+            return refs.DEFAULT_COUNTRY
+        country = refs.COUNTRIES.get(value.upper())
+        if country is None:
+            raise ValidationError(f"Must be one of: {', '.join(refs.SITES)}.")
+        return country
+
+
+COUNTRY_DESCRIPTION = ("the eBay site to read: " + ", ".join(
+    f"{site.country} ({site.host.replace('www.', '')})" for site in refs.SITES.values())
+    + "; default US. Prices, shipping and links are that site's own")
+
+
+def check_postal_code(data):
+    """The delivery postal code must be one of the request's country."""
+    value = data.get("zip_code")
+    if value is None:
+        return
+    site = refs.site(data.get("country"))
+    if not re.fullmatch(site.postal_re, value):
+        raise ValidationError(f"Must be {site.postal_hint}.", "zip_code")
 
 
 class AspectsField(StrippedString):
@@ -101,20 +129,27 @@ class _ListingFilters(BaseSchema):
         "description": "new, open_box, certified_refurbished, excellent_refurbished, very_good_refurbished, good_refurbished, used or for_parts"})
     buying_format = ChoiceField(refs.BUYING_FORMATS, load_default=None, metadata={
         "description": "auction, buy_it_now or accepts_offers"})
-    min_price = Price(metadata={"description": "lowest price, in US dollars"})
-    max_price = Price(metadata={"description": "highest price, in US dollars"})
+    min_price = Price(metadata={"description": "lowest price, in the site's currency (US dollars on the US site)"})
+    max_price = Price(metadata={"description": "highest price, in the site's currency (US dollars on the US site)"})
     free_shipping = Flag(metadata={"description": "true keeps only listings with free shipping"})
     free_returns = Flag(metadata={"description": "true keeps only listings with free returns"})
     item_location = ChoiceField(refs.ITEM_LOCATIONS, load_default=None, metadata={
-        "description": "where the item is: us_only, north_america or worldwide"})
-    zip_code = ZipCodeField(load_default=None, metadata={
-        "description": "US ZIP code the delivery costs and dates are worked out for (default 10001)"})
+        "description": "where the item is: us_only, north_america or worldwide; on another country's site "
+                       "country_only (that country), region (the European Union, North America) or worldwide"})
+    zip_code = StrippedString(load_default=None, metadata={
+        "description": "postal code the delivery costs and dates are worked out for: a US ZIP code (default 10001), "
+                       "or a postal code of the chosen country (default: its capital or largest city)"})
+    country = CountryField()
 
     @validates_schema
     def _price_range(self, data, **kwargs):
         low, high = data.get("min_price"), data.get("max_price")
         if low is not None and high is not None and low > high:
             raise ValidationError("min_price is above max_price.", "min_price")
+
+    @validates_schema
+    def _postal_code(self, data, **kwargs):
+        check_postal_code(data)
 
 
 class ItemsSearchSchema(_ListingFilters):
@@ -127,14 +162,17 @@ class ItemsSearchSchema(_ListingFilters):
 
 class ItemDetailsSchema(BaseSchema):
     item = ItemRefField(metadata={"description": "eBay item id (156831672234), or an eBay item link"})
+    country = CountryField()
 
 
 class ItemsSuggestionsSchema(BaseSchema):
     query = QueryField(max_length=100, metadata={"description": "the start of a search, as typed into eBay's search box"})
+    country = CountryField()
 
 
 class SellerSchema(BaseSchema):
     seller = SellerRefField(metadata={"description": "eBay username (onlyonedeal), or a seller / store link"})
+    country = CountryField()
 
 
 class SellerItemsSchema(_ListingFilters):
@@ -155,6 +193,7 @@ class SellerReviewsSchema(BaseSchema):
         "description": "positive, neutral or negative; needs a period (1_month, 6_months or 12_months)"})
     sort = ChoiceField(refs.FEEDBACK_SORTS, load_default=None, metadata={
         "description": "relevance (default with role=all and as_seller) or newest (the only order of as_buyer and left_for_others)"})
+    country = CountryField()
 
     @validates_schema
     def _combinations(self, data, **kwargs):
@@ -169,6 +208,7 @@ class SellerReviewsSchema(BaseSchema):
 
 class ProductSchema(BaseSchema):
     product = ProductRefField(metadata={"description": "eBay product id (ePID, e.g. 12072564491), or an eBay product link"})
+    country = CountryField()
 
 
 class ProductReviewsSchema(BaseSchema):
@@ -176,10 +216,11 @@ class ProductReviewsSchema(BaseSchema):
     page = PageField(max_page=MAX_REVIEW_PAGE, metadata={"description": "review page, from 1 (10 reviews a page)"})
     sort = ChoiceField(refs.REVIEW_SORTS, load_default=None, metadata={
         "description": "relevance (default), newest, rating_high or rating_low"})
+    country = CountryField()
 
 
 class CategoriesListSchema(BaseSchema):
-    pass
+    country = CountryField()
 
 
 def default_zip():

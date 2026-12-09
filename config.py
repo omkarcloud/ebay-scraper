@@ -7,6 +7,11 @@ variable; the defaults work out of the box.
                  it prices every page in the visitor's own country, so each new
                  session needs a fresh US address: a rotating proxy gives it one
                  (default: none, requests go out from your own connection)
+    EBAY_PROXY_UK, EBAY_PROXY_DE, EBAY_PROXY_FR, EBAY_PROXY_IT, EBAY_PROXY_ES,
+    EBAY_PROXY_CA, EBAY_PROXY_AU
+                 a rotating residential proxy of that country, for calls with
+                 `country=UK` (DE, FR, ...): that eBay site then prices shipping
+                 for a visitor there (default: EBAY_PROXY, or your own connection)
     CACHE        0 fetches anew on every call (default 1: an answer is kept in memory for
                  a while)
 
@@ -17,6 +22,9 @@ import os
 PORT = int(os.environ.get("PORT", "8000"))
 
 EBAY_PROXY = os.environ.get("EBAY_PROXY") or None
+# country -> the proxy its eBay site is asked through, where one is set
+EBAY_PROXIES = {country: os.environ[f"EBAY_PROXY_{country}"] for country in ("UK", "DE", "FR", "IT", "ES", "CA", "AU")
+                if os.environ.get(f"EBAY_PROXY_{country}")}
 
 
 # ---- what the code reads off config: defaults for a direct run ----

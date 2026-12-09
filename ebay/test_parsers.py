@@ -14,6 +14,14 @@ store's About page and a user profile (found and unknown), feedback
 profiles (page 1, a rating filter, a small seller, seller replies, past
 the end, unknown user), catalog product pages and their review pages, the
 category page, two suggestion answers and three refusal pages. No network.
+
+The other countries' sites (captured 2026-12-09, each through exits of its
+own country; see "other countries' sites" below): search pages of
+www.ebay.co.uk and www.ebay.de (the `li.su-item-card` layout, German auctions
+too), www.ebay.fr and www.ebay.it; one item page each of the four; German and
+French feedback profiles and store About pages; a French product page and its
+reviews; the category pages of www.ebay.ca (links to searches) and
+www.ebay.co.uk (browse nodes without ids); the French not-found pages.
 """
 import gzip
 import json
@@ -690,3 +698,400 @@ def test_product_reviews_past_the_end_and_unknown():
     assert page["reviews"] == [] and page["pagination"]["has_next"] is False and page["ratings_count"] == 12
     unknown = P.parse_product_reviews(fixture("product_reviews_unknown.html"), "99999999999991", 1)
     assert unknown["reviews"] == [] and unknown["ratings_count"] is None and unknown["pagination"]["total_count"] is None
+
+
+# ---- other countries' sites ------------------------------------------------------------
+# Fixtures captured 2026-12-09, each through exits of its own country (the search, seller,
+# feedback, product and category pages without their scripts and styles; item pages whole):
+# www.ebay.co.uk and www.ebay.de in the `li.su-item-card` result layout, www.ebay.fr and
+# www.ebay.it in `li.s-card`.
+
+from ebay import lang  # noqa: E402
+
+
+@pytest.mark.parametrize("text, value", [
+    ("1,299.99", 1299.99), ("1.299,99", 1299.99), ("1 299,99", 1299.99), ("1 299,99", 1299.99),
+    ("24,000", 24000), ("3.300", 3300), ("436 616", 436616), ("185,966", 185966), ("4.9", 4.9), ("4,9", 4.9),
+    ("99,7% d'évaluations positives", 99.7), ("EUR 12,34", 12.34), ("0", 0), ("1.234.567", 1234567), ("none", None),
+])
+def test_number_reads_every_notation(text, value):
+    assert lang.number(text) == value
+
+
+@pytest.mark.parametrize("text, value", [
+    ("45.4K", 45400), ("45,4K", 45400), ("279,1K", 279100), ("966.936", 966936), ("11+ sold", 11), ("167 mila", 167000),
+    ("7,2 mil seguidores", 7200), ("882 224 objets vendus", 882224), ("2,4 Mio. Artikel verkauft", 2400000),
+    ("1,7 Tsd.", 1700), ("(4 product ratings)", 4), ("12 members", 12), ("", None),
+])
+def test_count_reads_rounded_counts(text, value):
+    assert lang.count(text) == value
+
+
+@pytest.mark.parametrize("text, value", [
+    ("Mar 04, 2004", "2004-03-04"), ("04 Mar, 2004", "2004-03-04"), ("Mar-03-04", "2004-03-03"), ("04-Mar-04", "2004-03-04"),
+    ("24 août 2011", "2011-08-24"), ("28 juin 2017", "2017-06-28"), ("14 juil. 2020", "2020-07-14"),
+    ("04 mar 2004", "2004-03-04"), ("27.09.00", "2000-09-27"), ("4. Dez. 2026", "2026-12-04"),
+    ("Last updated on Dec 01, 2026 10:12:13 PST", "2026-12-01"), ("2026-12-09T10:00:00Z", "2026-12-09"), ("soon", None),
+])
+def test_date_reads_every_site_form(text, value):
+    assert lang.date(text) == value
+
+
+def test_month_year_in_any_language():
+    assert lang.month_year("Joined Mar 2004") == "2004-03"
+    assert lang.month_year("Membre depuis Aug 2011") == "2011-08"
+    assert lang.month_year("Su eBay da: Oct 2018") == "2018-10"
+    assert lang.month_year("Usually responds within 24 hours") is None
+
+
+@pytest.mark.parametrize("text, currency, expected", [
+    ("£19.99", "GBP", {"amount": 19.99, "currency": "GBP"}),
+    ("EUR 36,89", "EUR", {"amount": 36.89, "currency": "EUR"}),
+    ("34,84 EUR", "EUR", {"amount": 34.84, "currency": "EUR"}),
+    ("1.299,00 EUR", "EUR", {"amount": 1299, "currency": "EUR"}),
+    ("38,99 €", "EUR", {"amount": 38.99, "currency": "EUR"}),
+    ("C $612.78", "CAD", {"amount": 612.78, "currency": "CAD"}),
+    ("AU $719.05", "AUD", {"amount": 719.05, "currency": "AUD"}),
+    ("$29.99", "AUD", {"amount": 29.99, "currency": "AUD"}),               # a bare $ is the site's own dollar
+    ("$29.99", "USD", {"amount": 29.99, "currency": "USD"}),
+    ("US $698,99", "EUR", {"amount": 698.99, "currency": "USD"}),
+    ("USD15,95", "EUR", {"amount": 15.95, "currency": "USD"}),
+    ("US $60,55 (circa EUR 55,73) eBay International Shipping", "EUR", {"amount": 55.73, "currency": "EUR"}),
+])
+def test_money_in_each_site_notation(text, currency, expected):
+    assert P.money(text, currency) == expected
+
+
+def test_refs_sites_and_links():
+    assert set(refs.SITES) == {"US", "UK", "DE", "FR", "IT", "ES", "CA", "AU"}
+    assert refs.site(None) is refs.site("US") is refs.site("") and refs.site("gb") is refs.site("UK")
+    assert refs.site("DE").origin == "https://www.ebay.de" and refs.site("DE").currency == "EUR"
+    assert refs.site("UK").exit == "gb" and refs.site("UK").country_id == "3"
+    assert refs.item_link("1") == "https://www.ebay.com/itm/1"
+    assert refs.item_link("1", "UK") == "https://www.ebay.co.uk/itm/1"
+    assert refs.product_link("2", "AU") == "https://www.ebay.com.au/p/2"
+    assert refs.user_link("a b", "FR") == "https://www.ebay.fr/usr/a%20b"
+    assert refs.feedback_link("x", "IT") == "https://www.ebay.it/fdbk/feedback_profile/x"
+    assert refs.site_of("https://www.ebay.de/sch/i.html?_nkw=x") is refs.site("DE")
+    assert refs.site_of("https://www.ebay.com/itm/1") is refs.site("US") and refs.site_of("") is refs.site("US")
+    assert refs.category_link_id("https://www.ebay.ca/sch/i.html?_fsrp=1&_sacat=34") == "34"
+    assert refs.category_link_id("https://www.ebay.co.uk/b/bn_1838652") is None
+    for site in refs.SITES.values():
+        import re as _re
+        assert _re.fullmatch(site.postal_re, site.postal_code), site.country
+
+
+def by_id(result, item_id):
+    return next(i for i in result["items"] if i["item_id"] == item_id)
+
+
+@pytest.fixture(scope="module")
+def uk_search():
+    return P.parse_search(fixture("uk_search_keyboard.html"), 1, 60, "UK")
+
+
+@pytest.fixture(scope="module")
+def de_search():
+    return P.parse_search(fixture("de_search_keyboard.html"), 1, 60, "DE")
+
+
+@pytest.fixture(scope="module")
+def fr_search():
+    return P.parse_search(fixture("fr_search_keyboard.html"), 1, 60, "FR")
+
+
+@pytest.fixture(scope="module")
+def it_search():
+    return P.parse_search(fixture("it_search_keyboard.html"), 1, 60, "IT")
+
+
+def test_uk_search_reads_the_item_card_layout(uk_search):
+    assert len(uk_search["items"]) == 60 and uk_search["is_total_estimated"] is True
+    assert uk_search["pagination"] == {"page": 1, "items_per_page": 60, "has_next": True, "total_pages": 100,
+                                       "total_count": 24000}
+    assert {i["price"]["currency"] for i in uk_search["items"]} == {"GBP"}
+    assert all(i["link"] == f"https://www.ebay.co.uk/itm/{i['item_id']}" for i in uk_search["items"])
+    assert all(i["seller"] and i["condition"] and i["shipping"] and i["title"] for i in uk_search["items"])
+    first = uk_search["items"][0]
+    assert first["item_id"] == "197859327261" and first["condition"] == "Brand new" and first["sold_count"] == 90
+    assert first["price"] == {"amount": 19.99, "currency": "GBP", "max_amount": None}
+    assert first["shipping"] == {"amount": 0, "currency": "GBP", "is_free": True, "text": "Free delivery in 2 days"}
+    assert first["seller"] == {"username": "justopeshop", "feedback_percent": 99.6, "feedback_count": 444600,
+                               "is_top_rated": True, "store_link": None}
+    assert first["notes"] == ["Get it by Fri 11 Dec", "Click & Collect"] and first["has_buy_it_now"] is True
+
+
+def test_uk_search_card_kinds(uk_search):
+    coupon = by_id(uk_search, "800004209640")
+    assert coupon["coupon_price"] == {"amount": 22.49, "currency": "GBP"}
+    assert coupon["original_price"] == {"amount": 74.86, "currency": "GBP"}        # not the "(£29.99/Unit)" beside it
+    assert coupon["shipping"] == {"amount": 2.99, "currency": "GBP", "is_free": False, "text": "+£2.99 next day delivery"}
+    assert coupon["product"] == {"product_id": "9047397483", "link": "https://www.ebay.co.uk/p/9047397483",
+                                 "rating": 4.5, "ratings_count": 4}
+    assert coupon["labels"] == ["Last one"] and coupon["sold_count"] == 11
+    auction = by_id(uk_search, "128232787616")
+    assert auction["is_auction"] is True and auction["bid_count"] == 0
+    assert auction["time_left"] == "2h 34m left" and auction["ends"] == "Wed, 02:25"
+    assert auction["price"]["amount"] == 26.69 and auction["has_buy_it_now"] is True     # the bid; it can be bought now too
+    assert auction["condition"] == "Opened – never used"
+    assert by_id(uk_search, "137349374628")["price"] == {"amount": 38.69, "currency": "GBP", "max_amount": 50.39}
+    assert by_id(uk_search, "198636923132")["watchers"] == 11
+    assert by_id(uk_search, "389163112792")["accepts_offers"] is True
+    assert [f["name"] for f in uk_search["filters"] if f["is_aspect"]][:3] == ["Connectivity", "Type", "Brand"]
+    assert uk_search["categories"][0] == {"category_id": "58058", "name": "Computers/Tablets & Networking"}
+
+
+def test_de_search_reads_german_cards(de_search):
+    assert len(de_search["items"]) == 60 and de_search["pagination"]["total_count"] == 3300
+    assert de_search["is_total_estimated"] is True                       # "3.300 + Ergebnisse"
+    assert {i["price"]["currency"] for i in de_search["items"]} == {"EUR"}
+    assert all(i["link"].startswith("https://www.ebay.de/itm/") and i["seller"] and i["condition"] for i in de_search["items"])
+    first = de_search["items"][0]
+    assert first["condition"] == "Neu" and "Gewerblich" in first["notes"]             # "Neu · Gewerblich"
+    assert first["price"] == {"amount": 36.89, "currency": "EUR", "max_amount": 44.09}
+    assert first["original_price"] == {"amount": 48.99, "currency": "EUR"}
+    assert first["shipping"] == {"amount": 0, "currency": "EUR", "is_free": True, "text": "Gratis 2-3 Tage Lieferung"}
+    assert first["has_buy_it_now"] is True
+    coupon = by_id(de_search, "407310044582")
+    assert coupon["coupon_price"] == {"amount": 78.26, "currency": "EUR"} and coupon["has_free_returns"] is True
+    far = by_id(de_search, "860194524635")
+    assert far["location"] == "Italien" and far["condition"] == "Neu (Sonstige)"
+    assert far["shipping"] == {"amount": 7.99, "currency": "EUR", "is_free": False, "text": "+EUR 7,99 Lieferung"}
+    auction = by_id(de_search, "366867820462")
+    assert auction["is_auction"] is True and auction["bid_count"] == 0
+    assert auction["time_left"] == "Noch 6 T 3 Std" and auction["ends"] == "Di, 03:21"
+    assert by_id(de_search, "298666433212")["watchers"] == 3 and by_id(de_search, "406013591138")["sold_count"] == 40
+    assert any(i["accepts_offers"] for i in de_search["items"])
+    counts = [v["count"] for f in de_search["filters"] for v in f["values"] if v["count"] is not None]
+    assert counts and all(isinstance(c, int) for c in counts)            # "(3.392)" is 3392, not 3.392
+    assert [f["name"] for f in de_search["filters"] if f["is_aspect"]][:2] == ["Tastatursprache", "Konnektivität"]
+    # a pick-up notice names the delivery too: it is a note, the delivery line stays the shipping
+    assert any("Lieferung an Abholstation möglich" in i["notes"] for i in de_search["items"])
+
+
+def test_de_auction_page():
+    result = P.parse_search(fixture("de_search_auctions.html"), 2, 60, "DE")
+    assert result["items"] and all(i["is_auction"] and i["bid_count"] is not None and i["time_left"] for i in result["items"])
+    assert by_id(result, "327491856016")["bid_count"] == 1 and by_id(result, "327491856016")["location"] == "Italien"
+
+
+def test_fr_search_reads_french_cards(fr_search):
+    assert len(fr_search["items"]) == 60 and fr_search["is_total_estimated"] is False
+    assert fr_search["pagination"]["total_count"] == 256 and fr_search["pagination"]["total_pages"] == 5
+    assert {i["price"]["currency"] for i in fr_search["items"]} == {"EUR"}
+    assert all(i["link"].startswith("https://www.ebay.fr/itm/") and i["seller"] and i["condition"] for i in fr_search["items"])
+    first = fr_search["items"][0]
+    assert first["condition"] == "Occasion" and first["notes"][0] == "Pro"            # "Occasion |" "Pro"
+    assert first["price"] == {"amount": 130, "currency": "EUR", "max_amount": None}
+    assert first["shipping"] == {"amount": 20, "currency": "EUR", "is_free": False, "text": "+20,00 EUR pour la livraison"}
+    assert first["seller"] == {"username": "rethrow", "feedback_percent": 99.2, "feedback_count": 951,
+                               "is_top_rated": False, "store_link": None}
+    abroad = by_id(fr_search, "198846254764")
+    assert abroad["location"] == "Royaume-Uni" and abroad["condition"] == "Neuf"
+    assert abroad["subtitle"] == "Pas des frais extra de douane ou d'importation"
+    assert abroad["shipping"] == {"amount": 0, "currency": "EUR", "is_free": True, "text": "Livraison gratuite"}
+    assert by_id(fr_search, "364489853886")["coupon_price"] == {"amount": 15.01, "currency": "EUR"}
+    assert by_id(fr_search, "317055958627")["price"]["max_amount"] == 58.99
+    assert by_id(fr_search, "317055958627")["watchers"] == 13 and by_id(fr_search, "317055958627")["has_free_returns"] is True
+    assert by_id(fr_search, "177464563206")["seller"]["feedback_count"] == 177500      # "(177,5K)"
+    assert any(i["accepts_offers"] for i in fr_search["items"])
+    assert all("point de retrait" not in (i["shipping"] or {}).get("text", "") for i in fr_search["items"])
+
+
+def test_it_search_reads_italian_cards(it_search):
+    assert len(it_search["items"]) == 60
+    assert it_search["pagination"]["total_count"] == 25000 and it_search["is_total_estimated"] is True   # "Più di 25.000 risultati"
+    first = it_search["items"][0]
+    assert first["condition"] == "Nuovo" and first["location"] == "Spagna" and first["link"].startswith("https://www.ebay.it/")
+    assert first["shipping"] == {"amount": 12, "currency": "EUR", "is_free": False, "text": "+EUR 12,00 per la consegna"}
+    ranged = by_id(it_search, "237182447402")
+    assert ranged["price"] == {"amount": 67.59, "currency": "EUR", "max_amount": 68.15}
+    assert ranged["original_price"] == {"amount": 79.74, "currency": "EUR"}
+    assert ranged["shipping"]["is_free"] is True and ranged["shipping"]["text"] == "Consegna gratuita"
+    assert by_id(it_search, "188580403666")["coupon_price"] == {"amount": 89.99, "currency": "EUR"}
+    assert by_id(it_search, "117510141782")["watchers"] == 11                          # "Osservato da 11 utenti"
+    assert by_id(it_search, "116009229386")["sold_count"] == 6 and by_id(it_search, "116009229386")["has_free_returns"] is True
+    assert any(i["accepts_offers"] for i in it_search["items"]) and all(i["has_buy_it_now"] for i in it_search["items"])
+
+
+def test_the_us_page_is_read_the_same_with_and_without_a_country():
+    html = fixture("search_keyboard.html")
+    assert P.parse_search(html, 1, 60) == P.parse_search(html, 1, 60, "US")
+    html = fixture("item_156831672234.html")
+    assert P.parse_item(html, "156831672234") == P.parse_item(html, "156831672234", country="US")
+
+
+def test_uk_item():
+    item = P.parse_item(fixture("uk_item_314606736369.html"), "314606736369", country="UK")
+    assert item["link"] == "https://www.ebay.co.uk/itm/314606736369" and item["marketplace"] == "EBAY_GB"
+    assert item["title"] == "ROYAL KLUDGE RK61 Wireless Mechanical Keyboard 2.4Ghz/BT5.0/USB-C White-Red RGB"   # no <wbr/>
+    assert item["price"]["amount"] == 39 and item["price"]["currency"] == "GBP" and item["price_unit"] == "each"
+    assert item["condition"] == "New" and item["availability"] == "More than 10 available" and item["sold_count"] == 188
+    assert item["watchers"] == 105 and item["last_updated"] == "2026-11-30"
+    shipping = item["shipping"]                          # the row is labelled "Postage:" there: read by its key
+    assert shipping["summary"] == "Free delivery in 2-3 days - Arrives by Christmas"
+    assert shipping["cost"] == {"amount": 0, "currency": "GBP"} and shipping["is_free"] is True
+    assert shipping["delivery"] == "Estimated between Fri, 11 Dec and Sat, 12 Dec to SE100AA"
+    assert shipping["delivery_zip_code"] == "SE100AA" and shipping["item_location"] == "Robertsbridge, United Kingdom"
+    assert shipping["notes"] == ["Click & Collect - Select store at checkout."]
+    assert item["returns"]["is_accepted"] is True and item["returns"]["summary"].startswith("14 days return.")
+    seller = item["seller"]
+    assert seller["username"] == "begoodiesuk" and seller["feedback_percent"] == 99.6 and seller["feedback_score"] == 36903
+    assert seller["items_sold"] == 85000 and seller["member_since"] == "2020-03" and seller["has_store"] is True
+    feedback = item["seller_feedback"]
+    assert feedback["total_count"] == 38497 and feedback["this_item_count"] == 58 and len(feedback["this_item"]) == 8
+
+
+def test_de_item():
+    item = P.parse_item(fixture("de_item_147318679771.html"), "147318679771", country="DE")
+    assert item["link"] == "https://www.ebay.de/itm/147318679771" and item["marketplace"] == "EBAY_DE"
+    assert item["price"] == {"amount": 43.55, "max_amount": 52.33, "currency": "EUR", "original_amount": None,
+                             "original_currency": None}
+    assert item["condition"] == "Neu" and item["availability"] == "Mehr als 10 verfügbar" and item["sold_count"] == 7
+    assert item["watchers"] == 10 and item["last_updated"] == "2026-09-01" and item["variations"]["variants"]
+    shipping = item["shipping"]
+    assert shipping["summary"] == "Gratis 1-2 Tage Lieferung - Rechtzeitig zu Weihnachten"
+    assert shipping["cost"] == {"amount": 0, "currency": "EUR"} and shipping["is_free"] is True
+    assert shipping["delivery"].startswith("Lieferung zwischen") and shipping["delivery_zip_code"] == "60313"
+    assert shipping["item_location"] == "Bremen, Deutschland"
+    assert shipping["notes"] == ["Lieferung an Abholstation möglich"]
+    assert item["returns"]["is_accepted"] is True and item["returns"]["days"] == 30
+    assert item["returns"]["summary"].startswith("30 Tage Rückgabe.") and "Widerrufsrecht" not in item["returns"]["summary"]
+    seller = item["seller"]
+    assert seller["username"] == "attackshark" and seller["feedback_percent"] == 99.6 and seller["feedback_score"] == 21083
+    assert seller["items_sold"] == 70169 and seller["member_since"] == "2011-07"
+    feedback = item["seller_feedback"]
+    assert feedback["total_count"] == 22079 and feedback["this_item_count"] == 5 and len(feedback["this_item"]) == 5
+    assert item["condition_description"].endswith("Weitere Einzelheiten im Angebot des Verkäufers")
+    assert [c["category_id"] for c in item["categories"]][1:] == ["58058", "3676", "33963"]
+
+
+def test_fr_item():
+    item = P.parse_item(fixture("fr_item_177465293225.html"), "177465293225", country="FR")
+    assert item["link"] == "https://www.ebay.fr/itm/177465293225" and item["marketplace"] == "EBAY_FR"
+    assert item["price"]["amount"] == 30.99 and item["price"]["currency"] == "EUR"
+    assert item["condition"] == "Occasion" and item["availability"] == "2 disponibles" and item["sold_count"] is None
+    shipping = item["shipping"]
+    assert shipping["summary"] == "Livraison gratuite - Recevez-le avant Noël" and shipping["is_free"] is True
+    assert shipping["cost"] == {"amount": 0, "currency": "EUR"}
+    assert shipping["delivery"] == "Recevoir l'objet entre le Mon 14 Dec et le Fri 18 Dec à 75001"
+    assert shipping["delivery_zip_code"] == "75001" and shipping["item_location"] == "Rotenburg, Allemagne"
+    assert item["returns"]["summary"] == "Retours non acceptés" and item["returns"]["is_accepted"] is False
+    seller = item["seller"]
+    assert seller["username"] == "bit-electronix" and seller["feedback_percent"] == 99.7      # "99,7% d'évaluations positives"
+    assert seller["feedback_score"] == 177526 and seller["items_sold"] == 436616 and seller["member_since"] == "2009-01"
+    feedback = item["seller_feedback"]               # one list, no tabs, on this site
+    assert feedback["total_count"] == 185966 and feedback["this_item"] == [] and len(feedback["all_items"]) == 8
+    assert feedback["all_items"][0]["item"]["link"].startswith("https://www.ebay.fr/itm/")
+    assert item["last_updated"] == "2026-07-22" and item["seller_notes"].startswith("État : Très bon")
+
+
+def test_it_item_priced_in_another_currency():
+    item = P.parse_item(fixture("it_item_117510141782.html"), "117510141782", country="IT")
+    assert item["link"] == "https://www.ebay.it/itm/117510141782" and item["marketplace"] == "EBAY_US"
+    assert item["price"]["amount"] == 162.69 and item["price"]["currency"] == "EUR"
+    assert item["price"]["original_amount"] == 176.75 and item["price"]["original_currency"] == "USD"
+    shipping = item["shipping"]
+    assert shipping["summary"] == "US $60,55 (circa EUR 55,73) eBay International Shipping"
+    assert shipping["cost"] == {"amount": 55.73, "currency": "EUR"} and shipping["is_free"] is False
+    assert shipping["delivery_zip_code"] == "39046" and shipping["item_location"] == "Layton, UT, Stati Uniti"
+    assert shipping["import_fees"] == "Importo stimato: EUR 6,09"
+    assert item["availability"] == "2 disponibili" and item["sold_count"] == 1 and item["watchers"] == 11
+    assert item["seller"]["feedback_percent"] == 99.7 and item["seller"]["items_sold"] == 16000   # "16 mila oggetti venduti"
+    assert item["returns"]["is_accepted"] is True and item["payment_methods"][:2] == ["PayPal", "Google Pay"]
+
+
+def test_de_feedback_profile():
+    page = P.parse_feedback(fixture("de_feedback_koka_shop.html"), "koka.shop", 1, 25, "DE")
+    assert page["link"] == "https://www.ebay.de/fdbk/feedback_profile/koka.shop"
+    assert page["feedback_score"] == 966943 and page["positive_feedback_percent"] == 99.5
+    assert page["member_since"] == "2000-09-27" and page["country"] == "Deutschland" and page["is_top_rated"] is True
+    assert page["ratings"]["positive"] == {"last_month": 5575, "last_6_months": 42032, "last_12_months": 104794}
+    assert page["ratings"]["negative"]["last_12_months"] == 545
+    assert page["detailed_ratings"][0] == {"name": "Genaue Beschreibung", "rating": 4.9, "ratings_count": 27677}
+    assert page["revised_feedback_count"] == 408 and page["automated_feedback_count"] == 67415
+    assert page["pagination"]["total_count"] == 1075452 and page["pagination"]["has_next"] is True
+    row = page["feedback"][0]
+    assert len(page["feedback"]) == 25 and row["rating"] == "positive" and row["is_verified_purchase"] is True
+    assert row["from"] == {"role": "buyer", "username": "2***2", "feedback_score": 102}
+    assert row["item"]["item_id"] == "377624946576" and row["item"]["link"] == "https://www.ebay.de/itm/377624946576"
+    assert row["item"]["price"] == {"amount": 20.82, "currency": "EUR"} and row["when"] == "Letzter Monat"
+
+
+def test_fr_feedback_profile():
+    page = P.parse_feedback(fixture("fr_feedback_rarewaves.html"), "rarewaves-europe", 1, 25, "FR")
+    assert page["feedback_score"] == 279169 and page["positive_feedback_percent"] == 98.1
+    assert page["member_since"] == "2011-08-24" and page["country"] == "Royaume-Uni" and page["is_top_rated"] is True
+    assert page["ratings"]["neutral"] == {"last_month": 49, "last_6_months": 213, "last_12_months": 609}
+    assert page["revised_feedback_count"] == 83 and page["automated_feedback_count"] == 178
+    assert page["pagination"]["total_count"] == 356405
+    row = page["feedback"][0]
+    assert row["from"] == {"role": "buyer", "username": "1***r", "feedback_score": 1} and row["is_verified_purchase"] is True
+    assert row["item"]["item_id"] == "188816593028" and row["item"]["title"].endswith("CD NUOVO")     # "(n°188816593028)"
+    assert row["item"]["price"] == {"amount": 21.59, "currency": "EUR"} and row["when"] == "6 derniers mois"
+
+
+def test_de_and_fr_seller_pages():
+    seller = P.parse_seller(fixture("de_seller_store_kokashopme_about.html"), "https://www.ebay.de/str/kokashopme", "DE")
+    assert seller["username"] == "koka.shop" and seller["store_slug"] == "kokashopme" and seller["has_store"] is True
+    assert seller["link"] == "https://www.ebay.de/str/kokashopme" and seller["location"] == "Deutschland"
+    assert seller["member_since"] == "2000-09-28" and seller["positive_feedback_percent"] == 99.5
+    assert seller["items_sold"] == 2400000 and seller["followers"] == 39186          # "2,4 Mio. Artikel verkauft"
+    assert seller["feedback_link"] == "https://www.ebay.de/fdbk/feedback_profile/koka.shop"
+    seller = P.parse_seller(fixture("fr_seller_store_rarewaves_about.html"), "https://www.ebay.fr/str/rarewavesoutleteurope", "FR")
+    assert seller["username"] == "rarewaves-europe" and seller["location"] == "Royaume-Uni"
+    assert seller["member_since"] == "2011-08-24" and seller["positive_feedback_percent"] == 98.1      # "24 août 2011", "98,1 %"
+    assert seller["items_sold"] == 882224 and seller["followers"] == 45063 and seller["is_top_rated"] is True
+
+
+def test_fr_product_and_its_reviews():
+    product = P.parse_product(fixture("fr_product_805271460.html"), "805271460", "FR")
+    assert product["link"] == "https://www.ebay.fr/p/805271460" and product["title"] == "KLIM K851 Clavier Mécanique RGB - Noir (AZERTY)"
+    assert product["rating"] == 5.0 and product["ratings_count"] == 2 and product["upc"] == "0788012515513"
+    assert [c["category_id"] for c in product["categories"]][1:] == ["58058", "3676", "33963"]
+    listing = product["listings"][0]                 # the listings grid, found by its class
+    assert len(product["listings"]) == 2 and listing["link"] == "https://www.ebay.fr/itm/177464563206"
+    assert listing["price"] == {"amount": 38.99, "currency": "EUR"} and listing["condition"] == "Occasion"
+    assert listing["shipping"] == {"amount": 0, "currency": "EUR", "is_free": True, "text": "Livraison gratuite"}
+    assert product["featured_offer"]["price"] == {"amount": 38.99, "currency": "EUR"}
+    assert product["featured_offer"]["seller"] == {"username": "bit-electronix", "feedback_score": 177526, "feedback_percent": 99.7}
+    review = product["reviews"][0]
+    assert review["date"] == "2017-06-28" and review["is_verified_purchase"] is True and review["condition"] == "Neuf"
+    assert review["author"]["link"].startswith("https://www.ebay.fr/usr/")
+    reviews = P.parse_product_reviews(fixture("fr_product_reviews_805271460.html"), "805271460", 1, "FR")
+    assert reviews["rating"] == 5.0 and reviews["ratings_count"] == 2 and reviews["pagination"]["total_count"] == 1
+    assert reviews["rating_histogram"][0] == {"stars": 5, "count": 2}
+    row = reviews["reviews"][0]
+    assert row["date"] == "2017-06-28" and row["is_verified_purchase"] is True and row["condition"] == "neuf"
+    assert row["sold_by"] and reviews["review_highlights"][0] == {"name": "Bonne conception", "percent": 100}
+
+
+def test_categories_of_the_canadian_and_uk_sites():
+    tops = P.parse_categories(fixture("ca_categories_all.html"), "CA")      # links to searches: ...?_sacat=<id>
+    assert len(tops) == 35 and tops[0]["name"] == "Collectibles" and tops[0]["category_id"] == "1"
+    assert tops[0]["children"][0] == {"category_id": "34", "name": "Advertising",
+                                      "link": "https://www.ebay.ca/sch/i.html?_fsrp=1&_sacat=34"}
+    assert all(child["category_id"] for top in tops for child in top["children"])
+    tops = P.parse_categories(fixture("uk_categories_all.html"), "UK")      # browse nodes alone: no category ids
+    assert len(tops) == 12 and tops[0]["name"] == "Motors" and tops[0]["category_id"] is None
+    assert tops[0]["children"][0] == {"category_id": None, "name": "Vehicle Parts & Accessories",
+                                      "link": "https://www.ebay.co.uk/b/bn_1838652"}
+    assert sum(len(top["children"]) for top in tops) > 500
+
+
+def test_spanish_card_lines():
+    """The lines of www.ebay.es result cards (live answer, 2026-12-09), read by the Spanish words."""
+    site, words = refs.site("ES"), lang.words("es")
+    assert P._seller_line("attackshark 99,6% positivo(s) (21K)", words) == ("attackshark", 99.6, 21000)
+    assert P._seller_line("koka.shop 99,5% positivo(s) (966,9K)", words) == ("koka.shop", 99.5, 966900)
+    card = P._new_card("1", "t", "l", None, 1)
+    card["price"] = {"amount": 95, "currency": "EUR", "max_amount": None}
+    P._read_lines(card, [["¡Cómpralo ya!"], ["o Mejor oferta"], ["+ 5,00 EUR de envío"], ["de China"], ["Más de 15 seguidores"],
+                         ["7 vendidos"], ["Último"], ["Casi no quedan"], ["Devoluciones gratis"], ["Vendedor profesional"]],
+                  site, words)
+    assert card["has_buy_it_now"] is True and card["accepts_offers"] is True and card["has_free_returns"] is True
+    assert card["shipping"] == {"amount": 5, "currency": "EUR", "is_free": False, "text": "+ 5,00 EUR de envío"}
+    assert card["location"] == "China" and card["watchers"] == 15 and card["sold_count"] == 7
+    assert card["labels"] == ["Último", "Casi no quedan"] and card["notes"] == ["Vendedor profesional"]
+    free = P._shipping("Envío gratis", site, words)
+    assert free == {"amount": 0, "currency": "EUR", "is_free": True, "text": "Envío gratis"}
